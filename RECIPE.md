@@ -65,9 +65,10 @@ the theme, scrolled inside the panel.
   source, `project:hello` vs `global:hello`), and a dependency resolves in the
   task's own file first. razd needs `-d` to be the
   file's folder, so a global task runs with `-d ~/.razd`. Clicking the `Global`
-  heading (or the palette's **Razd tasks: show or hide global tasks**) folds
-  those tasks away; the state is `shared("razd-tasks.global")` (`false`=hidden),
-  default shown.
+  or `Local` heading (or the palette's **Razd tasks: show or hide global
+  tasks** / **… the project's tasks**) folds that list away; the states are
+  `shared("razd-tasks.global")` and `shared("razd-tasks.local")` (`false`=hidden),
+  default shown. `Local` shows only when a second list exists or it is folded.
 - `razd list --json` (Razdfile) or `task --list-all --json` (Taskfile; a task
   with no description gets one `task --summary` for its commands).
 - `Run in` picks the target; clicking a row runs the task there. Shell: one
@@ -90,9 +91,9 @@ the theme, scrolled inside the panel.
 
 One mod and one patched copy:
 
-- `mods/razd-tasks` — one mod, two faces: the panel, and (when it gets
-  `props().overlay`) the history dialog. `mod.json`:
-  `{"place":"right","size":300,"title":"Razd tasks","palette":[{"title":"Razd tasks: open the panel","command":"razd-tasks.toggle"},{"title":"Razd tasks: run history","command":"razd-tasks.history"}]}`
+- `mods/razd-tasks` — one mod, three faces: the panel, the history dialog
+  (`props().overlay`) and the right-click task menu (`props().menu`). `mod.json`:
+  `{"place":"right","size":300,"title":"Razd tasks","palette":[{"title":"Razd tasks: open the panel","command":"razd-tasks.toggle"},{"title":"Razd tasks: run history","command":"razd-tasks.history"},{"title":"Razd tasks: show or hide global tasks","command":"razd-tasks.global"},{"title":"Razd tasks: show or hide the project's tasks","command":"razd-tasks.local"}]}`
   (`words` cut here for space). The dialog copy skips the timers and the
   taskfile: it only reads `shared("razd-tasks.history")`.
 - `mods/sheet-tabs-razd` — made by `install.sh` from the shipped `sheet-tabs`:

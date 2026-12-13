@@ -113,8 +113,9 @@ const QUEUE = "razd-tasks.queue";
 const ready = (status) => status === "idle" || status === "done";
 const COOLS = "razd-tasks.cooldown";
 const HISTORY = "razd-tasks.history";
-// Whether the global file's tasks show (shared, so every copy of the panel agrees).
+// Whether a file's tasks show (shared, so every copy of the panel agrees).
 const GLOBAL_ON = "razd-tasks.global";
+const LOCAL_ON = "razd-tasks.local";
 const HISTORY_MAX = 60;
 // Shared state comes back as copies, so a queue item is tracked by its id.
 const timeAgo = (ms) => {
@@ -229,6 +230,7 @@ export default class RazdTasks extends View {
         if (c === "toggle") togglePanel();
         if (c === "history") openHistory();
         if (c === "global") { this.toggleGlobal(cx); cx.notify(); }
+        if (c === "local") { this.toggleLocal(cx); cx.notify(); }
       }
     });
   }
@@ -337,13 +339,26 @@ export default class RazdTasks extends View {
     return shared(GLOBAL_ON) !== false;
   }
 
+  // The project's own file, hidden the same way (its heading stays for the return).
+  get showLocal() {
+    return shared(LOCAL_ON) !== false;
+  }
+
   toggleGlobal(cx) {
+    this.flip(GLOBAL_ON, () => this.showGlobal, cx);
+  }
+
+  toggleLocal(cx) {
+    this.flip(LOCAL_ON, () => this.showLocal, cx);
+  }
+
+  flip(key, reading, cx) {
     // Every shown copy hears the command in turn; only the first flips, or they
     // would flip it back (they share one VM and run sequentially).
     const now = Date.now();
-    if (now - (shared(GLOBAL_ON + ".at") ?? 0) < 400) return;
-    setShared(GLOBAL_ON + ".at", now);
-    setShared(GLOBAL_ON, !this.showGlobal);
+    if (now - (shared(key + ".at") ?? 0) < 400) return;
+    setShared(key + ".at", now);
+    setShared(key, !reading());
     cx.notify();
   }
 
@@ -770,6 +785,24 @@ export default class RazdTasks extends View {
         )
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(step.text));
 
+    // A list's heading: a chevron that folds it, its name, how many, and the file.
+    const heading = (id, label, file, open, count, which) =>
+      h_flex()
+        .id(id)
+        .h(18)
+        .mt(6)
+        .gap(5)
+        .items_center()
+        .rounded(4)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .tooltip(open ? `Hide the ${label.toLowerCase()} tasks` : `Show the ${label.toLowerCase()} tasks`)
+        .on_click((_e, cx) => (which === "g" ? this.toggleGlobal(cx) : this.toggleLocal(cx)))
+        .child(svg(`mods/razd-tasks/chevron-${open ? "down" : "right"}.svg`).size(9).text_color(t.dim))
+        .child(div().flex_none().text_size(11).font_medium().text_color(open ? t.muted : t.dim).child(label))
+        .child(div().flex_none().text_size(10).text_color(t.dim).child(`${count}`))
+        .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim).child(file.file));
+
     // The same task name can sit in the project and the global file: rows key off both.
     const row = (task) => {
       const all = steps(task);
@@ -925,29 +958,16 @@ export default class RazdTasks extends View {
             .flex_col()
             .when(this.error, (el) => el.child(hint(this.error)))
             .when(!p && !this.error && !this.global, (el) => el.child(hint(this.dir ? "No Razdfile.yml or Taskfile.yml here" : "Open a space to see its tasks")))
-            .when(p && !this.tasks.length && !this.error, (el) => el.child(hint("No tasks")))
-            .children(this.tasks.map(row))
+            .when(p && !this.tasks.length && !this.error && this.showLocal, (el) => el.child(hint("No tasks")))
+            // Both lists fold from their heading, which stays when hidden so its
+            // chevron can bring the tasks back.
+            .when(Boolean(p) && (Boolean(this.global) || !this.showLocal), (el) => el.child(heading("razd-local-head", "Local", p, this.showLocal, this.tasks.length, "l")))
+            .when(this.showLocal, (el) => el.children(this.tasks.map(row)))
             // The global file's tasks, under their own heading, minus name clashes.
             // The heading stays when hidden, so its chevron can bring them back.
             .when(Boolean(this.global), (el) =>
               el
-                .child(
-                  h_flex()
-                    .id("razd-global-head")
-                    .h(18)
-                    .mt(6)
-                    .gap(5)
-                    .items_center()
-                    .rounded(4)
-                    .cursor_pointer()
-                    .hover((s) => s.bg(t.hover))
-                    .tooltip(this.showGlobal ? "Hide the global tasks" : "Show the global tasks")
-                    .on_click((_e, cx) => this.toggleGlobal(cx))
-                    .child(svg(`mods/razd-tasks/chevron-${this.showGlobal ? "down" : "right"}.svg`).size(9).text_color(t.dim))
-                    .child(div().flex_none().text_size(11).font_medium().text_color(this.showGlobal ? t.muted : t.dim).child("Global"))
-                    .child(div().flex_none().text_size(10).text_color(t.dim).child(`${this.globalTasks.length}`))
-                    .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim).child(this.global.file)),
-                )
+                .child(heading("razd-global-head", "Global", this.global, this.showGlobal, this.globalTasks.length, "g"))
                 .children(this.showGlobal ? this.globalTasks.map(row) : []),
             ),
       this.renderQueue(t),

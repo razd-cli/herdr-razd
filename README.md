@@ -38,10 +38,13 @@ repository root; it is safe to repeat.
   ```sh
   mkdir -p ~/.razd && cp examples/Razdfile.yml ~/.razd/Razdfile.yml
   ```
-- Click the `Global` heading (or **Razd tasks: show or hide global tasks** in the
-  palette) to fold the global tasks away: the heading stays with its count, the
-  `global` file chip goes with them. The choice is `shared("razd-tasks.global")`,
-  so every copy of the panel agrees, and it survives a restart.
+- Click a list's heading (or **Razd tasks: show or hide global tasks** /
+  **… the project's tasks** in the palette) to fold that list away: the heading
+  stays with its count, and the `global` file chip goes with the global tasks.
+  Both choices are shared (`razd-tasks.global`, `razd-tasks.local`), so every
+  copy of the panel agrees, and they survive a restart. The `Local` heading
+  appears only when there is a second list, or when the project's own list is
+  folded.
 - A task with more than one step (its `deps` plus its `cmds`) gets a chevron: it
   opens into one 18 px line per step, `dep` marked in the theme's blue. Closed,
   the row reads `N steps · <first step>`.

@@ -17,6 +17,11 @@
       "title": "Razd tasks: show or hide global tasks",
       "command": "razd-tasks.global",
       "words": "global razd home"
+    },
+    {
+      "title": "Razd tasks: show or hide the project's tasks",
+      "command": "razd-tasks.local",
+      "words": "local project razd hide"
     }
   ]
 }
