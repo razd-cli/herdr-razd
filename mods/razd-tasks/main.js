@@ -323,6 +323,11 @@ export default class RazdTasks extends View {
   }
 
   toggleGlobal(cx) {
+    // Every shown copy hears the command in turn; only the first flips, or they
+    // would flip it back (they share one VM and run sequentially).
+    const now = Date.now();
+    if (now - (shared(GLOBAL_ON + ".at") ?? 0) < 400) return;
+    setShared(GLOBAL_ON + ".at", now);
     setShared(GLOBAL_ON, !this.showGlobal);
     cx.notify();
   }
@@ -527,16 +532,17 @@ export default class RazdTasks extends View {
     }
     this.target = target.pane;
     // A message task with several commands goes as one message per command, in order.
+    const chat = !this.isShell(target) && (mode === "chat" || (mode === "auto" && this.echoOnly(task)));
     const lines = this.isShell(target)
       ? [commandLine(p, task.name)]
-      : mode === "chat" || (mode === "auto" && this.echoOnly(task))
+      : chat
         ? this.agentLines(task)
         : [this.agentLine(task, mode)];
     this.focusPane(target);
     // A working or blocked agent is not interrupted and not waited on (hc --wait stops
     // after 30 s): the lines wait in the queue, whose timer sends them once it is free.
     if (target.app && !ready(target.status)) {
-      this.enqueue(target.terminal, this.paneLabel(target), lines, mode.startsWith("chat") ? "chat" : "cmd", task.name, cx);
+      this.enqueue(target.terminal, this.paneLabel(target), lines, chat ? "chat" : "cmd", task.name, cx);
       return;
     }
     cx.spawn(async (cx) => {
@@ -816,8 +822,8 @@ export default class RazdTasks extends View {
                 .child(f.label),
             )
           : [
-              div().font_semibold().text_color(t.foreground).child(p?.tool ?? "razd"),
-              div().text_size(11).text_color(t.dim).truncate().child(p?.name ?? ""),
+              div().font_semibold().text_color(t.foreground).child(p?.tool ?? fileShown?.label ?? "razd"),
+              div().flex_1().min_w(0).text_size(11).text_color(t.dim).truncate().child(p?.name ?? fileShown?.file ?? ""),
             ]),
         div().flex_1(),
         ...["tasks", "file"].map((id) =>

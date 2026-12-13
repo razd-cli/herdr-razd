@@ -77,9 +77,10 @@ the theme, scrolled inside the panel.
   `shared("razd-tasks.queue")`; a 2 s timer sends an entry once its pane is free
   (agent `idle`/`done`, or a shell at its prompt), holding that pane 5 s after.
 - To an agent: `hc send <t> <text>` without `--force` (a dialog is never
-  answered for you) and, for a message sent now, with `--wait`, so it lands after
-  the current turn. A shell gets `--force` and no wait. Each send waits for the
-  previous turn before the next of a multi-step task goes out.
+  answered for you) and never with `--wait`: herdr stops a wait after 30 s, which
+  showed up as an error. A working or blocked agent gets nothing typed — the
+  lines queue and the 2 s timer sends them once it is `idle` or `done`. A shell
+  gets `--force` at once.
 - History is per tab: `{id, at, task, where, what, tab}`, filed under the tab
   its pane is in, so a queue send to another tab stays there. `all` opens the
   same mod as a dialog, with every tab's runs.

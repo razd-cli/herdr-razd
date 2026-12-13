@@ -91,9 +91,9 @@ whichever way suits the target.
 ## Message queue
 
 A task with several `cmds` is one task, not one shell line: each command goes to
-an agent on its own, queued one entry per command or sent in order — each send
-waits for the previous turn (`hc send --wait`) before the next goes out. A task's
-`deps` come first, each once, the way razd runs them.
+an agent on its own, queued one entry per command, so the 2 s timer sends the
+next only after the previous turn ends. A task's `deps` come first, each once,
+the way razd runs them.
 An `echo` step loses its `echo` and goes as its text — a message;
 any other step goes as `!command`, so the agent runs it. A task with real commands
 still goes as `!razd … <task>` when you click the row, so it runs in one go.
@@ -106,9 +106,11 @@ shell whose foreground process is the shell itself — then holds that terminal 
 bottom of the panel lists the queue; clicking a row drops that item.
 
 To an agent the panel sends `hc send <t> <text>` without `--force` (so a
-dialog in front of it is never answered for you), and a message sent now also
-passes `--wait`, so it lands after the agent's current turn instead of cutting
-into it. A shell gets `--force` and no wait, since there is nothing to wait for.
+dialog in front of it is never answered for you) and without `--wait`: herdr
+stops a wait after 30 s, so a working agent would raise an error instead. A
+working or blocked agent gets nothing typed: the lines wait in the queue, and
+the timer sends them once it is `idle` or `done`. A shell gets `--force`
+straight away, since there is nothing to wait for.
 
 The panel lists only messages for the shown tab, one block per agent (status dot,
 name, count) with its messages under it; messages queued for other tabs are
