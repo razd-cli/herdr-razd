@@ -78,7 +78,16 @@ async function listTasks(p, on) {
 const QUEUE = "razd-tasks.queue";
 const ready = (status) => status === "idle" || status === "done";
 const COOLS = "razd-tasks.cooldown";
+const HISTORY = "razd-tasks.history";
+const HISTORY_MAX = 60;
 // Shared state comes back as copies, so a queue item is tracked by its id.
+const timeAgo = (ms) => {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.round(s / 60)}m`;
+  if (s < 86400) return `${Math.round(s / 3600)}h`;
+  return `${Math.round(s / 86400)}d`;
+};
 const randomId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
 // A shell is free when the process in front of it is the shell itself; while a
@@ -182,8 +191,18 @@ export default class RazdTasks extends View {
     return Array.isArray(q) ? q : [];
   }
 
-  enqueue(terminal, name, text, kind, cx) {
-    setShared(QUEUE, [...this.queue(), { id: randomId(), terminal, name, text, kind }]);
+  history() {
+    const h = shared(HISTORY);
+    return Array.isArray(h) ? h : [];
+  }
+
+  // Newest first, capped: what was run and where.
+  log(task, where, what) {
+    setShared(HISTORY, [{ id: randomId(), at: Date.now(), task: task.name, where, what }, ...this.history()].slice(0, HISTORY_MAX));
+  }
+
+  enqueue(terminal, name, text, kind, task, cx) {
+    setShared(QUEUE, [...this.queue(), { id: randomId(), terminal, name, text, kind, task }]);
     this.note = `Queued for ${name}`;
     cx.notify();
   }
@@ -221,6 +240,7 @@ export default class RazdTasks extends View {
           try {
             await hc(["send", "--force", item.terminal, item.text]);
             this.note = `Sent to ${item.name}`;
+            this.log({ name: item.task ?? item.text.slice(0, 40) }, item.name, item.text);
           } catch (e) {
             this.note = String(e?.message ?? e);
             setShared(QUEUE, [...this.queue(), item]);
@@ -334,6 +354,7 @@ export default class RazdTasks extends View {
       try {
         const r = await hc(["send", "--force", target.terminal, line]);
         this.note = r?.code ? String(r.stderr || r.stdout || `exit ${r.code}`).trim() : `Sent ${task.name} to ${target.program?.name ?? "shell"}`;
+        if (!r?.code) this.log(task, this.paneLabel(target), line);
       } catch (e) {
         this.note = String(e?.message ?? e);
       }
@@ -373,6 +394,7 @@ export default class RazdTasks extends View {
       try {
         await hc(["send", "--force", pane.terminal, commandLine(p, task.name)]);
         this.note = `${task.name} → ${direction === "down" ? "below" : "right"}`;
+        this.log(task, direction === "down" ? "new pane below" : "new pane right", commandLine(p, task.name));
       } catch (e) {
         this.note = String(e?.message ?? e);
       }
@@ -515,7 +537,7 @@ export default class RazdTasks extends View {
         .on_click((_e, cx) => {
           cx.stop_propagation();
           if (mode === "queue" || mode === "queue-chat") {
-            if (target) this.enqueue(target.terminal, this.paneLabel(target), text(), kind, cx);
+            if (target) this.enqueue(target.terminal, this.paneLabel(target), text(), kind, task.name, cx);
             return;
           }
           this.launch(p, task, mode, cx);
@@ -588,6 +610,7 @@ export default class RazdTasks extends View {
         div().flex_none().text_size(11).text_color(t.dim).child("Run in"),
         ...(candidates.length ? candidates.map(chip) : [hint("no shell or agent pane")]),
       ]),
+      // Tasks on top; the queue and then the run history below it.
       div()
         .flex_1()
         .min_h(0)
@@ -599,8 +622,64 @@ export default class RazdTasks extends View {
         .when(p && !this.tasks.length && !this.error, (el) => el.child(hint("No tasks")))
         .children(p ? this.tasks.map(row) : []),
       this.renderQueue(t),
+      this.renderHistory(t),
       this.note ? hint(this.note) : null,
     ].filter(Boolean));
+  }
+
+  // What was run, newest first; a click runs it again.
+  renderHistory(t) {
+    const history = this.history();
+    if (!history.length) return null;
+    const p = this.project;
+    return v_flex()
+      .id("razd-history")
+      .flex_none()
+      .max_h(160)
+      .gap(1)
+      .border_t(1)
+      .border_color(t.border)
+      .pt(4)
+      .children([
+        h_flex()
+          .h(16)
+          .gap(5)
+          .items_center()
+          .child(div().flex_1().text_size(11).text_color(t.dim).child("History"))
+          .child(
+            div()
+              .text_size(11)
+              .text_color(t.dim)
+              .cursor_pointer()
+              .hover((s) => s.text_color(t.foreground))
+              .tooltip("Clear the history")
+              .on_click((_e, cx) => {
+                setShared(HISTORY, []);
+                cx.notify();
+              })
+              .child("clear"),
+          ),
+        ...history.slice(0, 8).map((entry) =>
+          h_flex()
+            .id(`history-${entry.id}`)
+            .h(18)
+            .gap(6)
+            .items_center()
+            .rounded(4)
+            .hover((s) => s.bg(t.hover))
+            .tooltip(`${entry.what}\n${new Date(entry.at).toLocaleTimeString()} → ${entry.where}`)
+            .on_click((_e, cx) => {
+              if (!p) return;
+              const task = this.tasks.find((x) => x.name === entry.task);
+              if (task) this.launch(p, task, this.isShell(this.targetPane(location())) ? "cmd" : "auto", cx);
+            })
+            .child(div().flex_none().text_size(11).text_color(t.dim).child(timeAgo(entry.at)))
+            .child(div().flex_none().max_w(110).truncate().text_size(11).text_color(t.foreground).child(entry.task))
+            .child(div().flex_none().text_size(11).text_color(t.dim).child("→"))
+            .child(div().flex_none().max_w(90).truncate().text_size(11).text_color(t.accent).child(entry.where))
+            .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(entry.what)),
+        ),
+      ]);
   }
 
   // Waiting messages of the shown tab, oldest first; a click on a row drops it.
@@ -639,7 +718,7 @@ export default class RazdTasks extends View {
                 .items_center()
                 .when(pane?.status, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t[pane.status])))
                 .child(div().flex_none().text_size(11).text_color(t.foreground).child(pane?.program?.name ?? list[0].item.name))
-                .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(pane?.status ?? "gone"))
+                .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(pane?.status ?? "waiting"))
                 .child(div().flex_none().text_size(11).text_color(t.dim).child(`${list.length}`)),
             )
             .children(

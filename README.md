@@ -52,6 +52,10 @@ The panel lists only messages for the shown tab, one block per agent (status dot
 name, count) with its messages under it; messages queued for other tabs are
 summed in `N more in other tabs` and still get delivered.
 
+Below the tasks: the queue, then the run history (last 60, newest first) with
+what ran, where and how long ago. Clicking a history row runs that task again;
+`clear` empties it. History lives in `shared("razd-tasks.history")`.
+
 A shell is free when the process in front of it is the shell itself
 (`hc get <t>`: `foreground.pid === pid`); while a task runs there, the foreground
 process is that task, so a queued command waits.
