@@ -1,8 +1,8 @@
 // Tasks from the space's Razdfile.yml (Taskfile.yml when there is no Razdfile),
 // run in a shell pane of the active space.
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, terminals, focused, exec, hc, readTextFile, theme, checking, run, props, window, shared, setShared, openOverlay } from "herdr";
+import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
+import { spaces, panes, terminals, focused, exec, hc, readTextFile, theme, checking, run, props, window, shared, setShared, settings, openOverlay } from "herdr";
 
 const FILES = ["Razdfile.yml", "Razdfile.yaml", "Taskfile.yml", "Taskfile.yaml"];
 const DEPTH = 5;
@@ -131,6 +131,9 @@ export default class RazdTasks extends View {
     this.note = null;
     this.target = null;
     this.pick = null;
+    this.tab = "tasks";
+    this.code = null;
+    this.fileError = null;
     this.draining = false;
     this.hovered = null;
     this.watched = null;
@@ -154,6 +157,9 @@ export default class RazdTasks extends View {
     this.error = null;
     this.note = null;
     this.watched = null;
+    this.code?.release();
+    this.code = null;
+    this.fileError = null;
     ++this.watchGen;
     if (checking()) return;
     cx.spawn(async (cx) => {
@@ -173,19 +179,51 @@ export default class RazdTasks extends View {
         this.project = null;
         this.tasks = [];
         this.error = null;
+        this.setCode(undefined);
         this.follow(cx, { dir });
         return;
       }
       const p = found.find((f) => f.file === this.pick) ?? found[0];
       const tasks = await listTasks(p, on);
+      const text = await readTextFile(p.file, { on }).catch(() => null);
       if (this.dir !== dir) return;
       this.project = { ...p, found };
       this.tasks = tasks;
+      this.setCode(text);
       this.error = null;
       this.follow(cx, p);
     } catch (e) {
       if (this.dir === dir) this.error = String(e?.message ?? e);
     }
+  }
+
+  // The taskfile itself, for the File tab: a read-only editor, replaced on reload.
+  // undefined: no taskfile here; null: it could not be read.
+  setCode(text) {
+    this.code?.release();
+    this.code = null;
+    this.fileError = null;
+    if (text === undefined) return;
+    if (text === null) {
+      this.fileError = "Cannot read the taskfile";
+      return;
+    }
+    if (text.includes("\0")) {
+      this.fileError = "Binary file";
+      return;
+    }
+    const t = theme();
+    this.code = EditorState.new({
+      language: "yaml",
+      readonly: true,
+      value: text.length > 400000 ? text.slice(0, 400000) + "\n… (file truncated)" : text,
+      syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 },
+    });
+  }
+
+  close() {
+    this.code?.release();
+    this.code = null;
   }
 
   queue() {
@@ -245,7 +283,8 @@ export default class RazdTasks extends View {
           setShared(COOLS, { ...cools });
           setShared(QUEUE, this.queue().filter((x) => x.id !== item.id));
           try {
-            await hc(["send", "--force", item.terminal, item.text]);
+            // --force would answer an agent's dialog; a shell has none to answer.
+            await hc(["send", ...(pane.app ? [] : ["--force"]), item.terminal, item.text]);
             this.note = `Sent to ${item.name}`;
             this.log({ name: item.task ?? item.text.slice(0, 40) }, item.name, item.text);
           } catch (e) {
@@ -333,12 +372,6 @@ export default class RazdTasks extends View {
     if (f?.pane !== pane.pane) run("pane.focus", { pane: pane.pane });
   }
 
-  // The text an echo task carries; its quoted payload without the echo.
-  echoText(task) {
-    const echo = task.cmds.length === 1 && /^\s*echo\s+(?:(?:-e|-n)\s+)?(.*)$/.exec(task.cmds[0]);
-    return echo ? echo[1].replace(/^(["'])(.*)\1$/, "$2") : null;
-  }
-
   // A task's commands as separate lines. An echo step becomes just its text — a
   // message; any other step keeps its `!` so the agent runs it. Dependencies come
   // first, the way razd runs them.
@@ -397,15 +430,14 @@ export default class RazdTasks extends View {
     this.focusPane(target);
     cx.spawn(async (cx) => {
       try {
-        for (const [i, line] of lines.entries()) {
-          const r = await hc(["send", "--force", target.terminal, line]);
+        for (const line of lines) {
+          // To an agent: wait out its turn and never answer its dialog; a shell takes it now.
+          const r = await hc(["send", ...(target.app ? ["--wait"] : ["--force"]), target.terminal, line]);
           if (r?.code) {
             this.note = String(r.stderr || r.stdout || `exit ${r.code}`).trim();
             break;
           }
           this.log(task, this.paneLabel(target), line);
-          // The agent needs a turn between messages, or they all land in one.
-          if (i + 1 < lines.length) await cx.sleep(1500);
         }
         if (!this.note) {
           this.note = lines.length > 1
@@ -659,6 +691,21 @@ export default class RazdTasks extends View {
               div().text_size(11).text_color(t.dim).truncate().child(p?.name ?? ""),
             ]),
         div().flex_1(),
+        ...["tasks", "file"].map((id) =>
+          div()
+            .id(`razd-tab-${id}`)
+            .px(6)
+            .rounded(5)
+            .cursor_pointer()
+            .bg(this.tab === id ? t.selected : t.raised)
+            .text_color(this.tab === id ? t.foreground : t.muted)
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => {
+              this.tab = id;
+              cx.notify();
+            })
+            .child(id === "tasks" ? `Tasks ${this.tasks.length}` : "File"),
+        ),
         this.iconButton("razd-refresh", "mods/razd-tasks/refresh.svg", "Reload", (_e, cx) => {
           cx.spawn((cx) => this.reload(cx));
         }),
@@ -669,16 +716,24 @@ export default class RazdTasks extends View {
         ...(candidates.length ? candidates.map(chip) : [hint("no shell or agent pane")]),
       ]),
       // Tasks on top; the queue and then the run history below it.
-      div()
-        .flex_1()
-        .min_h(0)
-        .overflow_y_scrollbar()
-        .gap(1)
-        .flex_col()
-        .when(this.error, (el) => el.child(hint(this.error)))
-        .when(!p && !this.error, (el) => el.child(hint(this.dir ? "No Razdfile.yml or Taskfile.yml here" : "Open a space to see its tasks")))
-        .when(p && !this.tasks.length && !this.error, (el) => el.child(hint("No tasks")))
-        .children(p ? this.tasks.map(row) : []),
+      this.tab === "file"
+        ? div()
+            .flex_1()
+            .min_h(0)
+            .overflow_hidden()
+            .text_size(12)
+            .when(Boolean(this.code), (el) => el.child(Editor.new(this.code).flex_1().min_h(0).font_family(settings()?.font_family).text_size(settings()?.font_size)))
+            .when(!this.code, (el) => el.child(hint(this.fileError ?? (p ? "Loading the taskfile…" : "No Razdfile.yml or Taskfile.yml here"))))
+        : div()
+            .flex_1()
+            .min_h(0)
+            .overflow_y_scrollbar()
+            .gap(1)
+            .flex_col()
+            .when(this.error, (el) => el.child(hint(this.error)))
+            .when(!p && !this.error, (el) => el.child(hint(this.dir ? "No Razdfile.yml or Taskfile.yml here" : "Open a space to see its tasks")))
+            .when(p && !this.tasks.length && !this.error, (el) => el.child(hint("No tasks")))
+            .children(p ? this.tasks.map(row) : []),
       this.renderQueue(t),
       this.renderHistory(t),
       this.note ? hint(this.note) : null,

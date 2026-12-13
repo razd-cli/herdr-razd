@@ -22,6 +22,8 @@ The layout entry (`layouts/space-lists.json`) adds the panel on the right and a
   (tasks without a description get one `task --summary` each for their commands).
 - Re-reads itself when the file's size or mtime changes (checked every 3 s while
   the window is visible), or immediately on `⟳`.
+- The `Tasks N` / `File` chips at the top right switch the body: the task list,
+  or the taskfile itself in a read-only editor (line numbers, YAML colors).
 
 ## Running a task
 
@@ -45,8 +47,9 @@ whichever way suits the target.
 ## Message queue
 
 A task with several `cmds` is one task, not one shell line: each command goes to
-an agent on its own (queued one entry per command, or sent in order with 1.5 s
-between them). A task's `deps` come first, each once, the way razd runs them.
+an agent on its own, queued one entry per command or sent in order — each send
+waits for the previous turn (`hc send --wait`) before the next goes out. A task's
+`deps` come first, each once, the way razd runs them.
 An `echo` step loses its `echo` and goes as its text — a message;
 any other step goes as `!command`, so the agent runs it. A task with real commands
 still goes as `!razd … <task>` when you click the row, so it runs in one go.
@@ -57,6 +60,11 @@ next item to a free terminal — an agent whose status is `idle` or `done`, or a
 shell whose foreground process is the shell itself — then holds that terminal for
 5 s so it can start working. Entries for terminals that are gone are dropped. The
 bottom of the panel lists the queue; clicking a row drops that item.
+
+To an agent the panel sends `hc send <t> <text>` without `--force` (so a
+dialog in front of it is never answered for you), and a message sent now also
+passes `--wait`, so it lands after the agent's current turn instead of cutting
+into it. A shell gets `--force` and no wait, since there is nothing to wait for.
 
 The panel lists only messages for the shown tab, one block per agent (status dot,
 name, count) with its messages under it; messages queued for other tabs are
