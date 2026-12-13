@@ -301,8 +301,12 @@ export default class RazdTasks extends View {
     return panes().filter((p) => p.terminal && p.tab === tab && (this.isShell(p) || p.app));
   }
 
+  // A shell pane: its foreground program is a shell, or nothing claims it as an agent
+  // and its terminal is one. `app` alone is not enough — the app can credit a plain bash
+  // pane with a nearby agent's program — and a shell busy with a job is not `program.shell`.
   isShell(pane) {
-    return pane ? !pane.app && Boolean(pane.program?.shell || shellOf(pane.terminal)) : false;
+    if (!pane) return false;
+    return Boolean(pane.program?.shell) || (!pane.app && !pane.status && Boolean(shellOf(pane.terminal)));
   }
 
   // A shell busy with a task reports that task as its program; name the shell instead.
