@@ -3,6 +3,13 @@
 herdr mod: lists the tasks of a `Razdfile.yml` (or `Taskfile.yml`) and runs them
 where you want.
 
+## Tell your agent
+
+```text
+Read ~/.config/herdr-app/AGENTS.md, then add this layout:
+https://github.com/razd-cli/herdr-razd/tree/main
+```
+
 ## Install
 
 ```sh
