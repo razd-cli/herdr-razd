@@ -563,18 +563,18 @@ export default class RazdTasks extends View {
         .child(runIcon())
         .child(div().flex_none().font_semibold().text_color(t.foreground).child(task.name))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(task.desc || task.cmds.join(" && ")))
-        // Talking to an agent comes first; splits open panes, so they sit after it.
-        .when(!this.isShell(target), (el) =>
-          el
-            .child(modeIcon(task, "chat", "mods/razd-tasks/chat.svg", "Send the message now"))
-            .child(
-              modeIcon(task, "queue-chat", "mods/razd-tasks/queue-chat.svg", "Queue the message: sent when the agent is free", () => this.agentLine(p, task, "chat"), "chat"),
-            ),
-        )
         .child(modeIcon(task, "down", "mods/pane/split-down.svg", "Run in a new pane below"))
         .child(modeIcon(task, "right", "mods/pane/split-right.svg", "Run in a new pane to the right"))
         .child(modeIcon(task, "queue", "mods/razd-tasks/queue.svg", "Queue the command: runs when the pane is free", () => (this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, "cmd")), "cmd"))
-        .child(modeIcon(task, "cmd", "mods/razd-tasks/play.svg", this.isShell(target) ? "Run the command now" : "Send the command now"));
+        .child(modeIcon(task, "cmd", "mods/razd-tasks/play.svg", this.isShell(target) ? "Run the command now" : "Send the command now"))
+        // Messages sit at the right edge, the plain one outermost, so they read first from there.
+        .when(!this.isShell(target), (el) =>
+          el
+            .child(
+              modeIcon(task, "queue-chat", "mods/razd-tasks/queue-chat.svg", "Queue the message: sent when the agent is free", () => this.agentLine(p, task, "chat"), "chat"),
+            )
+            .child(modeIcon(task, "chat", "mods/razd-tasks/chat.svg", "Send the message now")),
+        );
 
     const hint = (text) => div().p(2).text_size(11).text_color(t.dim).child(text);
 

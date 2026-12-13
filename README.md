@@ -29,14 +29,14 @@ Each row has icons on the right:
 
 | Icon | What it does |
 | --- | --- |
-| 💬 message (agents only) | sends the task to the agent now as a message: `echo hi` → `hi`, anything else as its text |
-| 💬⏱ message, later (agents only) | queues that message; sent once the agent is idle or done |
 | split down / split right | opens a new pane that way and runs the task there |
 | ⏱ command, later | queues the command line; runs once the pane is free |
 | ▶ command | runs the command line now: in the shell, or `!razd … hello` to the agent |
+| 💬⏱ message, later (agents only) | queues that message; sent once the agent is idle or done |
+| 💬 message (agents only) | sends the task to the agent now as a message: `echo hi` → `hi`, anything else as its text |
 
-Icons run left to right in that order: talking to an agent first, then opening
-panes, then running the command.
+Icons run left to right in that order; the messages are last, so from the right
+edge of the row 💬 is first, with the queued one just inside it.
 
 The `Run in` chips pick the target: the shells and agents of the tab being shown,
 with the status dot of an agent. Clicking the row itself runs the task in
