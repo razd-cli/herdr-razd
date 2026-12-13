@@ -9,9 +9,10 @@ where you want.
 cp -r mods/razd-tasks ~/.config/herdr-app/mods/razd-tasks
 ```
 
-The layout entry (`layouts/space-lists.json`) adds the panel on the right and a
-28px bar at the bottom of the workspace, carrying `New terminal` / `Split right` /
-`Run default`.
+`install.sh` installs the mods *and* wires the layout: the panel as a child of
+the `panel-body` stack (the Files/Changes spot) and the tab row pointed at
+`sheet-tabs-razd`, which draws the **Razd** button. Run `./install.sh` from the
+repository root; it is safe to repeat.
 
 ## Panel
 
@@ -66,8 +67,7 @@ command palette, which also works from `keys.json`:
 ```
 
 `toggle` shows the panel in the layout's stack when there is one, and splits a
-pane on the right when there is not. Only one copy of the mod listens: the bar
-copy when the layout has a bar, else the panel.
+pane on the right when there is not.
 
 ## Running a task
 

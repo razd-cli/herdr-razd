@@ -124,8 +124,8 @@ Commands: `pane.split`, `pane.focus`, `tab.select`, `layout.show`,
   a `razd` child: that is why the installer edits the layout. Herdr replaces
   shipped mods on every start, so the button lives in the copy, never in
   `mods/sheet-tabs` itself.
-- One copy listens for `razd-tasks.toggle`: the layout's bar copy when a layout
-  has a bar, else the panel. A layout with both still has one listener.
+- `razd-tasks.toggle` is answered by a shown copy of the panel; a layout with
+  several copies has several listeners, and each just shows the panel.
 - The `File` tab is read-only. It shows the file as saved; an editor with
   unsaved changes is not seen until it writes.
 - A `cmds` entry with `$` variables is sent literally to an agent (razd would

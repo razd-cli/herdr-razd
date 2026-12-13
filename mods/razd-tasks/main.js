@@ -104,7 +104,7 @@ const QUEUE = "razd-tasks.queue";
 const ready = (status) => status === "idle" || status === "done";
 const COOLS = "razd-tasks.cooldown";
 const HISTORY = "razd-tasks.history";
-// Whether the global file's tasks show (shared, so the bar and the panel agree).
+// Whether the global file's tasks show (shared, so every copy of the panel agrees).
 const GLOBAL_ON = "razd-tasks.global";
 const HISTORY_MAX = 60;
 // Shared state comes back as copies, so a queue item is tracked by its id.
@@ -150,13 +150,6 @@ function findNode(node, id) {
   return null;
 }
 
-// The layout's bar copy of this mod, when a layout has one: it is always shown, so it
-// is the copy that listens for `razd-tasks.toggle`.
-function hasBar(node) {
-  if (node?.content?.mod === "razd-tasks" && node.content.props?.bar) return true;
-  return (node?.children ?? []).some(hasBar);
-}
-
 // Panel button in the tab row, palette entry, or a key: show our stack child in the
 // layout's panel when it has one (the shipped Files/Changes spot), else a pane beside.
 function togglePanel() {
@@ -185,7 +178,6 @@ const commandLine = (p, name) =>
 
 export default class RazdTasks extends View {
   init(_props, cx) {
-    this.isBar = Boolean(props()?.bar);
     // The dialog copy only reads the history: no polling, no queue, no taskfile.
     this.isDialog = Boolean(props()?.overlay);
     this.dir = null;
@@ -214,9 +206,8 @@ export default class RazdTasks extends View {
     cx.timer.every(2000, (cx) => this.drain(cx));
     this.sync(cx);
     this.drain(cx);
-    // `razd-tasks.toggle` / `.history` / `.global` from the palette or keys.json: one
-    // copy answers — the layout's always-shown bar when it has one, otherwise the panel.
-    if (checking() || this.isDialog || this.isBar !== hasBar(layout())) return;
+    // `razd-tasks.toggle` / `.history` / `.global` from the palette or `keys.json`.
+    if (checking() || this.isDialog) return;
     cx.spawn(async () => {
       for (;;) {
         const c = await nextCommand();
@@ -361,16 +352,13 @@ export default class RazdTasks extends View {
   // Send what waits for a free terminal: an agent that is idle or done, or a shell
   // whose foreground process is the shell itself. One item per terminal per tick.
   drain(cx) {
-    // The bar is a second instance of this mod on the same queue: only the panel sends.
-    if (this.isBar) return;
     const q = this.queue();
     if (!q.length || this.draining) return;
     this.draining = true;
     cx.spawn(async (cx) => {
       try {
         const live = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
-        // The panel and the bar are separate instances sharing one queue, so an item is
-        // taken out of the queue before it is sent: the other instance then never sees it.
+        // Copies of the panel share one queue, so an item leaves it before it is sent.
         const taken = new Set();
         const cools = shared(COOLS) ?? {};
         for (const item of q) {
@@ -483,14 +471,17 @@ export default class RazdTasks extends View {
   }
 
   // A task's commands as separate lines. An echo step becomes just its text — a
-  // message; any other step keeps its `!` so the agent runs it. Dependencies come
-  // first, the way razd runs them.
+  // message; any other step goes as `!cd <taskfile's folder> && command`. Dependencies
+  // come first, the way razd runs them.
   agentLines(task) {
     const steps = this.withDeps(task);
-    return steps.map((cmd) => {
+    return steps.map(({ cmd, src }) => {
       const echo = /^\s*echo\s+(?:(?:-e|-n)\s+)?(.*)$/.exec(cmd);
       if (echo) return echo[1].replace(/^(["'])(.*)\1$/, "$2");
-      return /^!/.test(cmd) ? cmd : `!${cmd}`;
+      // razd runs every step in the taskfile's folder; a step handed to an agent
+      // starts in the pane's folder instead, so it needs that `cd` to match.
+      const body = /^!/.test(cmd) ? cmd.slice(1) : cmd;
+      return src ? `!cd ${quote(src.dir)} && ${body}` : `!${cmd}`;
     });
   }
 
@@ -503,13 +494,13 @@ export default class RazdTasks extends View {
       const dep = [...pools[0], ...pools[1]].find((t) => t.name === name);
       return dep ? this.withDeps(dep, seen) : [];
     });
-    return [...before, ...(task.cmds.length ? task.cmds : [task.name])];
+    return [...before, ...(task.cmds.length ? task.cmds : [task.name]).map((cmd) => ({ cmd, src: task.src }))];
   }
 
   // Every command is an echo, so the task is just things to say.
   echoOnly(task) {
     const steps = this.withDeps(task);
-    return steps.length > 0 && steps.every((cmd) => /^\s*echo\s+/.test(cmd));
+    return steps.length > 0 && steps.every(({ cmd }) => /^\s*echo\s+/.test(cmd));
   }
 
   // What an agent gets: "chat" the task's commands as messages, "cmd" a shell escape,
@@ -542,11 +533,18 @@ export default class RazdTasks extends View {
         ? this.agentLines(task)
         : [this.agentLine(task, mode)];
     this.focusPane(target);
+    // A working or blocked agent is not interrupted and not waited on (hc --wait stops
+    // after 30 s): the lines wait in the queue, whose timer sends them once it is free.
+    if (target.app && !ready(target.status)) {
+      this.enqueue(target.terminal, this.paneLabel(target), lines, mode.startsWith("chat") ? "chat" : "cmd", task.name, cx);
+      return;
+    }
     cx.spawn(async (cx) => {
       try {
         for (const line of lines) {
-          // To an agent: wait out its turn and never answer its dialog; a shell takes it now.
-          const r = await hc(["send", ...(target.app ? ["--wait"] : ["--force"]), target.terminal, line]);
+          // A shell takes it now; an idle agent gets it and its dialog is never answered.
+          const args = target.app ? ["send", target.terminal, line] : ["send", "--force", target.terminal, line];
+          const r = await hc(args);
           if (r?.code) {
             this.note = String(r.stderr || r.stdout || `exit ${r.code}`).trim();
             break;
@@ -633,65 +631,7 @@ export default class RazdTasks extends View {
       .child(svg(icon).size(13));
   }
 
-  // A strip of buttons for the layout's bottom row: new terminals and the default task.
-  renderBar() {
-    const t = theme();
-    const ctx = location();
-    const target = this.targetPane(ctx);
-    const p = this.project;
-    const defaultTask = this.tasks.find((task) => task.name === "default");
-    const button = (id, icon, label, onClick) =>
-      h_flex()
-        .id(id)
-        .h(22)
-        .px(6)
-        .gap(5)
-        .rounded(6)
-        .items_center()
-        .text_size(11)
-        .text_color(t.muted)
-        .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .tooltip(label)
-        .on_click(onClick)
-        .child(svg(icon).size(13).flex_none())
-        .child(label);
-    return h_flex()
-      .id("razd-bar")
-      .size_full()
-      .items_center()
-      .gap(2)
-      .px(6)
-      .bg(t.chrome)
-      .children([
-        button("bar-down", "mods/pane/split-down.svg", "New terminal", () => ctx.f?.pane && run("pane.split", { direction: "down", pane: ctx.f.pane })),
-        button("bar-right", "mods/pane/split-right.svg", "Split right", () => ctx.f?.pane && run("pane.split", { direction: "right", pane: ctx.f.pane })),
-        div().w(1).h(14).bg(t.border),
-        p && defaultTask
-          ? h_flex()
-              .id("bar-default")
-              .h(22)
-              .px(6)
-              .gap(5)
-              .rounded(6)
-              .items_center()
-              .text_size(11)
-              .text_color(t.muted)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
-              .tooltip(`Run ${defaultTask.name} in ${target?.program?.name ?? "this space"}`)
-              .on_click((_e, cx) => this.launch(defaultTask, "down", cx))
-              .child(this.programIcon(target?.program, 13))
-              .child(`Run ${defaultTask.name}`)
-          : div().px(6).text_size(11).text_color(t.dim).child(p ? "No default task" : "No Razdfile here"),
-        div().flex_1(),
-        target ? div().text_size(11).text_color(t.dim).child(`→ ${this.paneLabel(target)}`) : null,
-        this.note ? div().text_size(11).text_color(t.dim).child(this.note) : null,
-      ].filter(Boolean));
-  }
-
   render(cx) {
-    if (props()?.bar) return this.renderBar();
     if (this.isDialog) return this.renderAll(cx);
     const t = theme();
     const ctx = location();
