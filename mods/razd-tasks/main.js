@@ -268,12 +268,12 @@ export default class RazdTasks extends View {
       const own = this.project ? await listTasks(this.project, on).catch((e) => { this.error = String(e?.message ?? e); return []; }) : [];
       const extra = global ? await listTasks(global, on).catch((e) => { this.error = String(e?.message ?? e); return []; }) : [];
       if (this.dir !== dir) return;
-      // A global task with the same name as the project's stays the project's.
-      const seen = new Set(own.map((t) => t.name));
+      // Both files are listed, even when a name appears in each: the section and
+      // each task's own `src` decide which file runs.
       for (const t of own) t.src = this.project;
       this.tasks = own;
-      this.globalTasks = extra.filter((t) => !seen.has(t.name));
-      for (const t of this.globalTasks) t.src = global;
+      for (const t of extra) t.src = global;
+      this.globalTasks = extra;
       // File shows the picked chip's file; without a pick, the project's (else global).
       const files = [...(this.project?.found ?? []), ...(global && this.showGlobal ? [global] : [])];
       const shown = files.find((f) => f.id === this.filePick)
@@ -498,8 +498,9 @@ export default class RazdTasks extends View {
   withDeps(task, seen = new Set()) {
     if (seen.has(task.name)) return [];
     seen.add(task.name);
+    const pools = task.src === this.global ? [this.globalTasks, this.tasks] : [this.tasks, this.globalTasks];
     const before = (task.deps ?? []).flatMap((name) => {
-      const dep = [...this.tasks, ...this.globalTasks].find((t) => t.name === name);
+      const dep = [...pools[0], ...pools[1]].find((t) => t.name === name);
       return dep ? this.withDeps(dep, seen) : [];
     });
     return [...before, ...(task.cmds.length ? task.cmds : [task.name])];
@@ -726,7 +727,7 @@ export default class RazdTasks extends View {
     // All of a row's icons are dim until the row is hovered.
     const modeIcon = (task, mode, icon, label, text, kind = "cmd") =>
       h_flex()
-        .id(`task-${task.name}-${mode}`)
+        .id(`task-${task.src === this.global ? "g-" : ""}${task.name}-${mode}`)
         .h(20)
         .w(20)
         .flex_none()
@@ -760,7 +761,7 @@ export default class RazdTasks extends View {
 
     const stepRow = (task, step) =>
       h_flex()
-        .id(`task-${task.name}-step-${step.text}`)
+        .id(`task-${task.src === this.global ? "g-" : ""}${task.name}-step-${step.text}`)
         .h(18)
         .pl(30)
         .pr(8)
@@ -775,14 +776,16 @@ export default class RazdTasks extends View {
         )
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(step.text));
 
+    // The same task name can sit in the project and the global file: rows key off both.
     const row = (task) => {
       const all = steps(task);
-      const open = this.expanded.has(task.name);
+      const key = `${task.src === this.global ? "global" : "project"}:${task.name}`;
+      const open = this.expanded.has(key);
       const many = all.length > 1;
       const first = div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim);
       return v_flex().flex_none().children([
         h_flex()
-          .id(`task-${task.name}`)
+          .id(`task-${task.src === this.global ? "g-" : ""}${task.name}`)
           .h(28)
           .px(8)
           .gap(8)
@@ -799,14 +802,14 @@ export default class RazdTasks extends View {
           .when(many, (el) =>
             el.child(
               div()
-                .id(`task-${task.name}-toggle`)
+                .id(`task-${task.src === this.global ? "g-" : ""}${task.name}-toggle`)
                 .flex_none()
                 .text_color(t.dim)
                 .hover((s) => s.text_color(t.foreground))
                 .on_click((_e, cx) => {
                   cx.stop_propagation();
-                  if (open) this.expanded.delete(task.name);
-                  else this.expanded.add(task.name);
+                  if (open) this.expanded.delete(key);
+                  else this.expanded.add(key);
                   cx.notify();
                 })
                 .child(svg(`mods/razd-tasks/chevron-${open ? "down" : "right"}.svg`).size(10)),

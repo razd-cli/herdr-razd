@@ -60,8 +60,10 @@ the theme, scrolled inside the panel.
   when a folder has both. Re-reads on `⟳`, or when a file's size/mtime changes
   (every 3 s while the window is visible) — both the list and `File`.
 - Also reads `~/.razd/Razdfile.yml` (or `.yaml`) on that machine: its tasks are
-  listed under a `Global` heading, a `global` chip opens it in `File`, and a name
-  the project already uses stays the project's. razd needs `-d` to be the
+  listed under a `Global` heading and a `global` chip opens it in `File`; a name
+  both files use appears in both sections (rows and their chevrons key off the
+  source, `project:hello` vs `global:hello`), and a dependency resolves in the
+  task's own file first. razd needs `-d` to be the
   file's folder, so a global task runs with `-d ~/.razd`. Clicking the `Global`
   heading (or the palette's **Razd tasks: show or hide global tasks**) folds
   those tasks away; the state is `shared("razd-tasks.global")` (`false`=hidden),

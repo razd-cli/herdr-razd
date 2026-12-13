@@ -26,8 +26,9 @@ The layout entry (`layouts/space-lists.json`) adds the panel on the right and a
   or the taskfile itself in a read-only editor (line numbers, YAML colors).
 - A **global** Razdfile at `~/.razd/Razdfile.yml` (or `.yaml`) is listed too: its
   tasks come under a `Global` heading with the file's path, and a `global` chip
-  next to the project's file chips shows it in `File`. A task whose name the
-  project already has stays the project's. Each task runs its own file with
+  next to the project's file chips shows it in `File`. Both files are listed in
+  full even when they share a task name (`hello` appears in each section), and
+  each row runs the file it came from with
   `-d` set to that file's folder, so a global task runs in `~/.razd`.
   The file is watched like the project's; creating or removing it updates the
   list within 3 s. On another machine the file comes from that machine's
