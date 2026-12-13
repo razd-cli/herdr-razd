@@ -530,7 +530,8 @@ export default class RazdTasks extends View {
         .justify_center()
         .rounded(4)
         .text_color(t.muted)
-        .opacity(this.hovered === task.name ? 1 : mode === "cmd" || mode === "chat" || mode === "queue" ? 0.8 : 0.4)
+        // The target's main action stands out; the rest are faint until the row is hovered.
+        .opacity(this.hovered === task.name ? 1 : this.isShell(target) ? (mode === "cmd" ? 0.8 : 0.4) : mode === "chat" ? 0.8 : 0.4)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip(label)
