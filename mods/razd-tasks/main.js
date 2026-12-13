@@ -239,14 +239,15 @@ export default class RazdTasks extends View {
     });
   }
 
-  // Panes that take typing: shells and agents (an agent reports `app`).
-  targets(space) {
-    const tabs = new Set((space?.tabs ?? []).map((t) => t.id));
-    return panes().filter((p) => p.terminal && tabs.has(p.tab) && (p.program?.shell || p.app));
+  // Panes that take typing: shells and agents (an agent reports `app`), in the
+  // tab a person is looking at, so a run stays where it can be seen.
+  targets() {
+    const tab = focused()?.tab ?? spaces().find((s) => s.active)?.tabs.find((t) => t.active)?.id;
+    return panes().filter((p) => p.terminal && p.tab === tab && (p.program?.shell || p.app));
   }
 
   targetPane(ctx) {
-    const list = this.targets(ctx.space);
+    const list = this.targets();
     return list.find((p) => p.pane === this.target)
       ?? list.find((p) => p.pane === ctx.f?.pane)
       ?? list.find((p) => p.program?.shell)
@@ -429,7 +430,7 @@ export default class RazdTasks extends View {
     const ctx = location();
     const p = this.project;
     const target = this.targetPane(ctx);
-    const candidates = this.targets(ctx.space);
+    const candidates = this.targets();
 
     const chip = (pane, i) => {
       const on = pane.pane === target?.pane;
