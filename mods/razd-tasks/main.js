@@ -22,6 +22,9 @@ function location() {
   return { f, space, dir, on: space?.machine ?? null };
 }
 
+// The queue minus one terminal's entries.
+const withoutTerminal = (queue, terminal) => queue.filter((item) => item.terminal !== terminal);
+
 const fileOf = (dir, name) => ({ dir, file: `${dir}/${name}`, name, tool: name.startsWith("Razd") ? "razd" : "task" });
 
 // The nearest folder holding a taskfile; Razdfile.yml is preferred over Taskfile.yml.
@@ -351,6 +354,13 @@ export default class RazdTasks extends View {
 
   unqueue(index, cx) {
     setShared(QUEUE, this.queue().filter((_, i) => i !== index));
+    cx.notify();
+  }
+
+  // Drop what waits for one terminal, in one click.
+  clearQueue(terminal, cx) {
+    setShared(QUEUE, withoutTerminal(this.queue(), terminal));
+    this.note = "Queue cleared";
     cx.notify();
   }
 
@@ -1084,7 +1094,21 @@ export default class RazdTasks extends View {
                 .when(pane?.status, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t[pane.status])))
                 .child(div().flex_none().text_size(11).text_color(t.foreground).child(pane?.program?.name ?? list[0].item.name))
                 .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(pane?.status ?? "waiting"))
-                .child(div().flex_none().text_size(11).text_color(t.dim).child(`${list.length}`)),
+                .child(div().flex_none().text_size(11).text_color(t.dim).child(`${list.length}`))
+                .child(
+                  div()
+                    .flex_none()
+                    .size(14)
+                    .rounded(4)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.hover))
+                    .tooltip("Clear this agent's queue")
+                    .on_click((_e, cx) => this.clearQueue(terminal, cx))
+                    .child(div().text_size(11).text_color(t.dim).child("×")),
+                ),
             )
             .children(
               list.slice(0, 6).map(({ item, i }) =>
