@@ -6,11 +6,11 @@ set -euo pipefail
 app=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
 here=$(cd "$(dirname "$0")" && pwd)
 
-for mod in razd-tasks razd-tasks-history; do
-  mkdir -p "$app/mods/$mod"
-  cp -r "$here/mods/$mod/." "$app/mods/$mod/"
-  rm -f "$app/mods/$mod"/gpui-kit.d.ts "$app/mods/$mod"/jsconfig.json
-done
+mkdir -p "$app/mods/razd-tasks"
+cp -r "$here/mods/razd-tasks/." "$app/mods/razd-tasks/"
+rm -f "$app/mods/razd-tasks"/gpui-kit.d.ts "$app/mods/razd-tasks"/jsconfig.json
+# One mod now; an install that had the old dialog mod drops it.
+rm -rf "$app/mods/razd-tasks-history"
 
 # Herdr replaces its shipped mods on every start, so the tab row with our button is
 # a copy of sheet-tabs, with its own paths and popup retargeted.

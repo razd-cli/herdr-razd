@@ -7,6 +7,11 @@
       "title": "Razd tasks: open the panel",
       "command": "razd-tasks.toggle",
       "words": "razd tasks taskfile run"
+    },
+    {
+      "title": "Razd tasks: run history",
+      "command": "razd-tasks.history",
+      "words": "razd history runs log"
     }
   ]
 }

@@ -100,9 +100,9 @@ summed in `N more in other tabs` and still get delivered.
 Below the tasks: the queue, then the run history of **the tab you are looking
 at** — the newest six, with what ran, where and how long ago. An entry is filed
 under the tab its pane is in, so a queue send to another tab stays there.
-Clicking a history row runs that task again; `all` opens
-`mods/razd-tasks-history` in a dialog with the whole list (last 60); `clear`
-empties it. History lives in `shared("razd-tasks.history")`, one entry per run:
+Clicking a history row runs that task again; `all` opens the same mod as a
+dialog with every tab's runs (last 60), also from the command palette
+(**Razd tasks: run history**); `clear` empties it. History lives in `shared("razd-tasks.history")`, one entry per run:
 `{id, at, task, where, what, tab}`.
 
 A shell is free when the process in front of it is the shell itself

@@ -14,8 +14,9 @@ One command, from the repository root:
 ./install.sh
 ```
 
-It copies `mods/razd-tasks` and `mods/razd-tasks-history` into
-`~/.config/herdr-app/mods/`, makes `mods/sheet-tabs-razd` (a copy of the shipped
+It copies `mods/razd-tasks` into
+`~/.config/herdr-app/mods/` (and removes the old `razd-tasks-history` folder),
+makes `mods/sheet-tabs-razd` (a copy of the shipped
 tab row with a Razd button added), wires the shown layout (`layouts/<name>.json`
 from `shared.json`'s `layout`): the panel as the first child of the `panel-body`
 stack and the `tabs` block pointed at the copy. Run it again after pulling: it
@@ -72,16 +73,18 @@ the theme, scrolled inside the panel.
   previous turn before the next of a multi-step task goes out.
 - History is per tab: `{id, at, task, where, what, tab}`, filed under the tab
   its pane is in, so a queue send to another tab stays there. `all` opens the
-  `razd-tasks-history` dialog.
+  same mod as a dialog, with every tab's runs.
 - The chevron state lives in the view (`this.expanded`), so it resets on reload.
 
 ## Built from
 
-Two mods and one patched copy:
+One mod and one patched copy:
 
-- `mods/razd-tasks` — the panel; `mod.json`:
-  `{"place":"right","size":300,"title":"Razd tasks","palette":[{"title":"Razd tasks: open the panel","command":"razd-tasks.toggle","words":"razd tasks taskfile run"}]}`.
-- `mods/razd-tasks-history` — the `all` dialog (`place: "none"`).
+- `mods/razd-tasks` — one mod, two faces: the panel, and (when it gets
+  `props().overlay`) the history dialog. `mod.json`:
+  `{"place":"right","size":300,"title":"Razd tasks","palette":[{"title":"Razd tasks: open the panel","command":"razd-tasks.toggle"},{"title":"Razd tasks: run history","command":"razd-tasks.history"}]}`
+  (`words` cut here for space). The dialog copy skips the timers and the
+  taskfile: it only reads `shared("razd-tasks.history")`.
 - `mods/sheet-tabs-razd` — made by `install.sh` from the shipped `sheet-tabs`:
   a `PANELS`/`PANEL_LABEL`/`PANEL_ICON` table, buttons built from the layout's
   `panel-body` children (so a stack child gets a button), and the row's own

@@ -2,7 +2,7 @@
 // run in a shell pane of the active space.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, terminals, focused, exec, hc, readTextFile, theme, checking, run, props, window, shared, setShared, settings, layout, nextCommand, openOverlay } from "herdr";
+import { spaces, panes, terminals, focused, exec, hc, readTextFile, theme, checking, run, props, window, shared, setShared, settings, layout, nextCommand, openOverlay, closeOverlay } from "herdr";
 
 const FILES = ["Razdfile.yml", "Razdfile.yaml", "Taskfile.yml", "Taskfile.yaml"];
 const DEPTH = 5;
@@ -150,6 +150,9 @@ function togglePanel() {
   run("pane.split", { direction: "right", mod: "razd-tasks" });
 }
 
+// The whole run history, as a dialog (its own mod no longer: one mod, two faces).
+const openHistory = () => openOverlay({ mod: "razd-tasks", kind: "dialog", width: 680, height: 460 });
+
 const commandLine = (p, name) =>
   p.tool === "razd"
     ? `razd -d ${quote(p.dir)} --razdfile ${quote(p.file)} ${name}`
@@ -158,6 +161,8 @@ const commandLine = (p, name) =>
 export default class RazdTasks extends View {
   init(_props, cx) {
     this.isBar = Boolean(props()?.bar);
+    // The dialog copy only reads the history: no polling, no queue, no taskfile.
+    this.isDialog = Boolean(props()?.overlay);
     this.dir = null;
     this.on = null;
     this.project = null;
@@ -176,15 +181,20 @@ export default class RazdTasks extends View {
     this.watchGen = 0;
     this.reloading = false;
     this.stamp = "";
+    if (this.isDialog) return;
     cx.timer.every(1000, (cx) => this.sync(cx));
     cx.timer.every(2000, (cx) => this.drain(cx));
     this.sync(cx);
     this.drain(cx);
-    // `razd-tasks.toggle` from mod.json's palette entry or keys.json: one copy answers —
-    // the layout's always-shown bar when it has one, otherwise the panel.
-    if (checking() || this.isBar !== hasBar(layout())) return;
+    // `razd-tasks.toggle` / `.history` from mod.json's palette entries or keys.json: one
+    // copy answers — the layout's always-shown bar when it has one, otherwise the panel.
+    if (checking() || this.isDialog || this.isBar !== hasBar(layout())) return;
     cx.spawn(async () => {
-      for (;;) if ((await nextCommand()) === "toggle") togglePanel();
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "toggle") togglePanel();
+        if (c === "history") openHistory();
+      }
     });
   }
 
@@ -625,6 +635,7 @@ export default class RazdTasks extends View {
 
   render(cx) {
     if (props()?.bar) return this.renderBar();
+    if (this.isDialog) return this.renderAll(cx);
     const t = theme();
     const ctx = location();
     const p = this.project;
@@ -846,6 +857,86 @@ export default class RazdTasks extends View {
     ].filter(Boolean));
   }
 
+  // The dialog face: every tab's runs, newest first (opened by `all` or `razd-tasks.history`).
+  renderAll(cx) {
+    const t = theme();
+    const id = props().overlay;
+    const history = this.history();
+    const close = () => closeOverlay(id);
+    return v_flex()
+      .id("razd-history-dialog")
+      .size_full()
+      .bg(t.surface)
+      .p(12)
+      .gap(6)
+      .text_size(12.5)
+      .children([
+        h_flex()
+          .h(22)
+          .gap(6)
+          .items_center()
+          .child(div().flex_none().font_semibold().text_color(t.foreground).child("Run history"))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(`${history.length}`))
+          .child(div().flex_1())
+          .child(
+            div()
+              .id("clear-history")
+              .px(6)
+              .py(2)
+              .rounded(5)
+              .cursor_pointer()
+              .text_size(11)
+              .text_color(t.muted)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_click((_e, cx) => {
+                setShared(HISTORY, []);
+                cx.notify();
+              })
+              .child("clear all"),
+          )
+          .child(
+            div()
+              .id("close-history")
+              .h(20)
+              .w(20)
+              .flex_none()
+              .items_center()
+              .justify_center()
+              .rounded(4)
+              .cursor_pointer()
+              .text_color(t.muted)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_click(close)
+              .child(svg("mods/razd-tasks/close.svg").size(11)),
+          ),
+        div()
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .gap(1)
+          .flex_col()
+          .when(!history.length, (el) => el.child(div().p(2).text_size(11).text_color(t.dim).child("Nothing run yet")))
+          .children(
+            history.map((entry) =>
+              h_flex()
+                .id(`h-${entry.id}`)
+                .h(22)
+                .px(4)
+                .gap(8)
+                .items_center()
+                .rounded(4)
+                .hover((s) => s.bg(t.hover))
+                .tooltip(`${entry.what}\n${new Date(entry.at).toLocaleString()}`)
+                .child(div().flex_none().w(52).text_size(11).text_color(t.dim).child(timeAgo(entry.at)))
+                .child(div().flex_none().max_w(140).truncate().font_semibold().text_color(t.foreground).child(entry.task))
+                .child(div().flex_none().text_size(11).text_color(t.dim).child("→"))
+                .child(div().flex_none().max_w(110).truncate().text_size(11).text_color(t.accent).child(entry.where))
+                .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(entry.what)),
+            ),
+          ),
+      ]);
+  }
+
   // What was run in this tab, newest first; a click runs it again.
   renderHistory(t) {
     const tab = this.shownTab();
@@ -875,7 +966,7 @@ export default class RazdTasks extends View {
               .cursor_pointer()
               .hover((s) => s.text_color(t.foreground))
               .tooltip(`All ${history.length} runs`)
-              .on_click((_e, _cx) => openOverlay({ mod: "razd-tasks-history", kind: "dialog", width: 680, height: 460 }))
+              .on_click((_e, _cx) => openHistory())
               .child("all"),
           )
           .child(
