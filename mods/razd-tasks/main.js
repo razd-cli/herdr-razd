@@ -25,6 +25,12 @@ function location() {
 // The queue minus one terminal's entries.
 const withoutTerminal = (queue, terminal) => queue.filter((item) => item.terminal !== terminal);
 
+// What a context menu hands back to the panel: it may be a copy in another VM
+// frame, so the choice travels through shared state.
+const PICK = "razd-tasks.pick";
+const findTask = (tasks, globalTasks, file, name) =>
+  [...tasks, ...globalTasks].find((t) => t.src.file === file && t.name === name) ?? null;
+
 const fileOf = (dir, name) => ({ dir, file: `${dir}/${name}`, name, tool: name.startsWith("Razd") ? "razd" : "task" });
 
 // The nearest folder holding a taskfile; Razdfile.yml is preferred over Taskfile.yml.
@@ -181,8 +187,11 @@ const commandLine = (p, name) =>
 
 export default class RazdTasks extends View {
   init(_props, cx) {
+    // A right-click menu: a popup copy that only lists actions for one task.
+    this.menu = props()?.menu ?? null;
     // The dialog copy only reads the history: no polling, no queue, no taskfile.
-    this.isDialog = Boolean(props()?.overlay);
+    this.isDialog = Boolean(props()?.overlay) && !this.menu;
+    this.tested = null;
     this.dir = null;
     this.on = null;
     this.project = null;
@@ -204,8 +213,11 @@ export default class RazdTasks extends View {
     this.watchGen = 0;
     this.reloading = false;
     this.stamp = "";
-    if (this.isDialog) return;
-    cx.timer.every(1000, (cx) => this.sync(cx));
+    if (this.isDialog || this.menu) return;
+    cx.timer.every(1000, (cx) => {
+      this.sync(cx);
+      this.takePick(cx);
+    });
     cx.timer.every(2000, (cx) => this.drain(cx));
     this.sync(cx);
     this.drain(cx);
@@ -339,6 +351,35 @@ export default class RazdTasks extends View {
   // reaches panes of other tabs too, and the history is shown per tab).
   log(task, where, what, tab = this.shownTab()) {
     setShared(HISTORY, [{ id: randomId(), at: Date.now(), task: task.name, where, what, tab }, ...this.history()].slice(0, HISTORY_MAX));
+  }
+
+  // A menu's choice, once: the popup writes it, the panel acts and clears it.
+  takePick(cx) {
+    const p = shared(PICK);
+    if (!p?.id || p.id === this.tested) return;
+    this.tested = p.id;
+    setShared(PICK, null);
+    const task = findTask(this.tasks, this.globalTasks, p.file, p.name);
+    if (task) this.runMode(task, p.mode, cx);
+  }
+
+  // What an icon or a menu entry does: run it beside, or type it into the chosen pane.
+  runMode(task, mode, cx) {
+    const target = this.targetPane(location());
+    if (!target) {
+      this.note = "No pane in this space";
+      cx.notify();
+      return;
+    }
+    if (mode === "queue" || mode === "queue-chat") {
+      const shell = this.isShell(target);
+      const lines = mode === "queue"
+        ? [shell ? commandLine(task.src, task.name) : this.agentLine(task, "cmd")]
+        : this.agentLines(task);
+      this.enqueue(target.terminal, this.paneLabel(target), lines, mode === "queue" ? "cmd" : "chat", task.name, cx);
+      return;
+    }
+    this.launch(task, mode, cx);
   }
 
   // One queue entry per line, so a task with several commands runs them one at a time.
@@ -648,6 +689,7 @@ export default class RazdTasks extends View {
   }
 
   render(cx) {
+    if (this.menu) return this.renderMenu(cx);
     if (this.isDialog) return this.renderAll(cx);
     const t = theme();
     const ctx = location();
@@ -681,7 +723,7 @@ export default class RazdTasks extends View {
 
     // One icon per way to run: beside (down), right, or into the chosen pane.
     // All of a row's icons are dim until the row is hovered.
-    const modeIcon = (task, mode, icon, label, text, kind = "cmd") =>
+    const modeIcon = (task, mode, icon, label) =>
       h_flex()
         .id(`task-${task.src === this.global ? "g-" : ""}${task.name}-${mode}`)
         .h(20)
@@ -698,11 +740,7 @@ export default class RazdTasks extends View {
         .tooltip(label)
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          if (mode === "queue" || mode === "queue-chat") {
-            if (target) this.enqueue(target.terminal, this.paneLabel(target), text(), kind, task.name, cx);
-            return;
-          }
-          this.launch(task, mode, cx);
+          this.runMode(task, mode, cx);
         })
         .child(svg(icon).size(13));
 
@@ -754,6 +792,16 @@ export default class RazdTasks extends View {
             cx.notify();
           })
           .on_click((_e, cx) => this.launch(task, "pane", cx))
+          .on_mouse_down("right", (_e, cx) => {
+            cx.stop_propagation();
+            openOverlay({
+              mod: "razd-tasks",
+              kind: "popup",
+              at: "pointer",
+              width: 260,
+              props: { menu: { file: task.src.file, name: task.name, shell: this.isShell(target) } },
+            });
+          })
           .tooltip(!target ? "" : this.isShell(target) ? commandLine(task.src, task.name) : this.agentLine(task, "auto"))
           .when(many, (el) =>
             el.child(
@@ -784,13 +832,13 @@ export default class RazdTasks extends View {
           )
         .child(modeIcon(task, "down", "mods/pane/split-down.svg", "Run in a new pane below"))
         .child(modeIcon(task, "right", "mods/pane/split-right.svg", "Run in a new pane to the right"))
-        .child(modeIcon(task, "queue", "mods/razd-tasks/queue.svg", "Queue the command: runs when the pane is free", () => (this.isShell(target) ? commandLine(task.src, task.name) : this.agentLine(task, "cmd")), "cmd"))
+         .child(modeIcon(task, "queue", "mods/razd-tasks/queue.svg", "Queue the command: runs when the pane is free"))
         .child(modeIcon(task, "cmd", "mods/razd-tasks/play.svg", this.isShell(target) ? "Run the command now" : "Send the command now"))
         // Messages sit at the right edge, the plain one outermost, so they read first from there.
         .when(!this.isShell(target), (el) =>
           el
             .child(
-              modeIcon(task, "queue-chat", "mods/razd-tasks/queue-chat.svg", "Queue the message: sent when the agent is free", () => this.agentLines(task), "chat"),
+              modeIcon(task, "queue-chat", "mods/razd-tasks/queue-chat.svg", "Queue the message: sent when the agent is free"),
             )
             .child(modeIcon(task, "chat", "mods/razd-tasks/chat.svg", "Send the message now")),
         ),
@@ -906,6 +954,54 @@ export default class RazdTasks extends View {
       this.renderHistory(t),
       this.note ? hint(this.note) : null,
     ].filter(Boolean));
+  }
+
+  // The right-click face: the row's actions with their icons and words, so they can
+  // be read instead of guessed. A choice goes to the panel through shared state.
+  renderMenu(cx) {
+    const t = theme();
+    const id = props().overlay;
+    const { file, name, shell } = this.menu;
+    const close = () => closeOverlay(id);
+    const pick = (mode) => {
+      cx.stop_propagation();
+      setShared(PICK, { id: randomId(), file, name, mode });
+      close();
+    };
+    const entry = (mode, icon, label, hint) =>
+      h_flex()
+        .id(`menu-${mode}`)
+        .h(26)
+        .px(8)
+        .gap(8)
+        .items_center()
+        .rounded(5)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => pick(mode))
+        .child(svg(icon).size(13).flex_none().text_color(t.muted))
+        .child(div().flex_none().text_size(12).text_color(t.foreground).child(label))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(hint));
+    return v_flex()
+      .id("razd-menu")
+      .size_full()
+      .bg(t.surface)
+      .p(4)
+      .gap(1)
+      .text_size(12)
+      .children([
+        div().px(8).pt(2).pb(4).text_size(11).text_color(t.dim).truncate().child(name),
+        entry("down", "mods/pane/split-down.svg", "Run below", "in a new pane"),
+        entry("right", "mods/pane/split-right.svg", "Run right", "in a new pane"),
+        entry("queue", "mods/razd-tasks/queue.svg", "Queue command", "when the pane is free"),
+        entry("cmd", "mods/razd-tasks/play.svg", shell ? "Run now" : "Send command", "the chosen pane"),
+        ...(shell
+          ? []
+          : [
+              entry("queue-chat", "mods/razd-tasks/queue-chat.svg", "Queue message", "when the agent is free"),
+              entry("chat", "mods/razd-tasks/chat.svg", "Send message", "the chosen pane"),
+            ]),
+      ]);
   }
 
   // The dialog face: every tab's runs, newest first (opened by `all` or `razd-tasks.history`).

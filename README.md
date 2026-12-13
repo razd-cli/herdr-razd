@@ -84,6 +84,11 @@ Each row has icons on the right:
 Icons run left to right in that order; the messages are last, so from the right
 edge of the row 💬 is first, with the queued one just inside it.
 
+Right-clicking a task opens the same actions as a menu, each with its icon and
+its words: Run below, Run right, Queue command, Run now / Send command, and for
+an agent Queue message and Send message. The row's icons stay for a quick
+click; the menu is there when the glyphs are not enough to tell them apart.
+
 The `Run in` chips pick the target: the shells and agents of the tab being shown,
 with the status dot of an agent. Clicking the row itself runs the task in
 whichever way suits the target.
