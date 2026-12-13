@@ -60,7 +60,8 @@ else:
 PY
 
 # Wire the shown layout: our mod as a child of its panel stack (the Files/Changes
-# spot) and the tab row pointed at the patched copy. Idempotent.
+# spot) and the tab row pointed at the patched copy. A layout that also has the
+# old 28px "work-bottom" bar block loses it. Idempotent.
 python3 - "$app" <<'PY'
 import json, os, sys
 app = sys.argv[1]
@@ -93,6 +94,14 @@ else:
 for n in allnodes:
     if n.get("id") == "tabs" and (n.get("content") or {}).get("mod") == "sheet-tabs":
         n["content"]["mod"] = "sheet-tabs-razd"
+        changed = True
+    kids = n.get("children") or []
+    def is_bar(c):
+        content = c.get("content") or {}
+        return content.get("mod") == "razd-tasks" and (content.get("props") or {}).get("bar")
+    keep = [c for c in kids if not is_bar(c)]
+    if len(keep) != len(kids):
+        n["children"] = keep
         changed = True
 if changed:
     json.dump(doc, open(path, "w"), indent=2)
