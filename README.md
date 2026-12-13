@@ -6,7 +6,7 @@ where you want.
 ## Install
 
 ```sh
-ln -s "$PWD/mods/razd-tasks" ~/.config/herdr-app/mods/razd-tasks
+cp -r mods/razd-tasks ~/.config/herdr-app/mods/razd-tasks
 ```
 
 The layout entry (`layouts/space-lists.json`) adds the panel on the right and a
@@ -46,5 +46,19 @@ status is `idle` or `done`, then holds that terminal for 5 s so the agent can
 start working. Entries for panes that are gone are dropped. The bottom of the
 panel lists the queue; clicking a row drops that message.
 
+The panel lists only messages for the shown tab, one block per agent (status dot,
+name, count) with its messages under it; messages queued for other tabs are
+summed in `N more in other tabs` and still get delivered.
+
 Agents report their state with `OSC 7501;state=idle:app=<name>`; that is what
 `idle` in the queue logic means.
+
+## Development
+
+Copy the folder into the mods home rather than symlinking it: herdr does not
+reload a mod through a symlink, so edits would not show up until a restart.
+
+```sh
+cp -r mods/razd-tasks ~/.config/herdr-app/mods/razd-tasks
+herdr-app check mods/razd-tasks
+```

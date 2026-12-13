@@ -555,37 +555,75 @@ export default class RazdTasks extends View {
     ].filter(Boolean));
   }
 
-  // Waiting messages, oldest first; a click on a row drops it.
+  // Waiting messages of the shown tab, oldest first; a click on a row drops it.
   renderQueue(t) {
     const queue = this.queue();
     if (!queue.length) return null;
     const live = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
+    const tab = spaces().find((s) => s.active)?.tabs.find((x) => x.active)?.id;
+    const shown = queue.map((item, i) => ({ item, i })).filter(({ item }) => live.get(item.terminal)?.tab === tab);
+    const hidden = queue.filter((item) => live.has(item.terminal) && live.get(item.terminal).tab !== tab).length;
+    if (!shown.length && !hidden) return null;
+    // One block per agent: its name and status, then the messages waiting for it.
+    const groups = new Map();
+    for (const entry of shown) {
+      const list = groups.get(entry.item.terminal) ?? [];
+      list.push(entry);
+      groups.set(entry.item.terminal, list);
+    }
     return v_flex()
       .id("razd-queue")
       .flex_none()
-      .max_h(140)
-      .gap(1)
+      .max_h(180)
+      .gap(3)
       .border_t(1)
       .border_color(t.border)
       .pt(4)
       .children(
-        queue.slice(0, 12).map((item, i) => {
-          const pane = live.get(item.terminal);
-          return h_flex()
-            .id(`queue-${i}`)
-            .h(20)
-            .gap(6)
-            .items_center()
-            .rounded(4)
-            .cursor_pointer()
-            .hover((s) => s.bg(t.hover))
-            .tooltip(`${pane ? "Waiting for " + (pane.status ?? "the agent") : "Agent gone"} — click to drop`)
-            .on_click((_e, cx) => this.unqueue(i, cx))
-            .child(svg("mods/razd-tasks/queue.svg").size(11).flex_none().text_color(t.dim))
-            .child(div().flex_none().text_size(11).text_color(pane ? t.accent : t.dim).child(item.name))
-            .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(item.text))
-            .child(div().flex_none().text_size(11).text_color(t.dim).child("×"));
+        [...groups].slice(0, 6).map(([terminal, list]) => {
+          const pane = live.get(terminal);
+          return v_flex()
+            .gap(1)
+            .child(
+              h_flex()
+                .h(16)
+                .gap(5)
+                .items_center()
+                .when(pane?.status, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t[pane.status])))
+                .child(div().flex_none().text_size(11).text_color(t.foreground).child(pane?.program?.name ?? list[0].item.name))
+                .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(pane?.status ?? "gone"))
+                .child(div().flex_none().text_size(11).text_color(t.dim).child(`${list.length}`)),
+            )
+            .children(
+              list.slice(0, 6).map(({ item, i }) =>
+                h_flex()
+                  .id(`queue-${i}`)
+                  .h(18)
+                  .pl(10)
+                  .pr(2)
+                  .gap(6)
+                  .items_center()
+                  .rounded(4)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.hover))
+                  .tooltip("Click to drop this message")
+                  .on_click((_e, cx) => this.unqueue(i, cx))
+                  .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(item.text))
+                  .child(div().flex_none().text_size(11).text_color(t.dim).child("×")),
+              ),
+            );
         }),
+      )
+      .when(hidden > 0, (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .px(4)
+            .text_size(11)
+            .text_color(t.dim)
+            .child(`${hidden} more in other tabs`),
+        ),
       );
   }
 }
+
