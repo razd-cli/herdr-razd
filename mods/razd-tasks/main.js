@@ -333,12 +333,14 @@ export default class RazdTasks extends View {
     return echo ? echo[1].replace(/^(["'])(.*)\1$/, "$2") : null;
   }
 
-  // A task's commands as messages: one per command, with echo reduced to its text.
+  // A task's commands as separate lines: an echo becomes its text (a message), any
+  // other command keeps its `!` so the agent runs it instead of reading it.
   agentLines(task) {
     const steps = task.cmds.length ? task.cmds : [task.name];
     return steps.map((cmd) => {
       const echo = /^\s*echo\s+(?:(?:-e|-n)\s+)?(.*)$/.exec(cmd);
-      return echo ? echo[1].replace(/^(["'])(.*)\1$/, "$2") : cmd;
+      if (echo) return echo[1].replace(/^(["'])(.*)\1$/, "$2");
+      return /^!/.test(cmd) ? cmd : `!${cmd}`;
     });
   }
 
