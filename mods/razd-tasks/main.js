@@ -1,0 +1,591 @@
+// Tasks from the space's Razdfile.yml (Taskfile.yml when there is no Razdfile),
+// run in a shell pane of the active space.
+import { View, div, svg, image } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { spaces, panes, focused, exec, hc, readTextFile, theme, checking, run, props, window, shared, setShared } from "herdr";
+
+const FILES = ["Razdfile.yml", "Razdfile.yaml", "Taskfile.yml", "Taskfile.yaml"];
+const DEPTH = 5;
+const FILE_RE = /(Razdfile|Taskfile)\.ya?ml$/;
+
+const parent = (dir) => dir.replace(/\/+$/, "").replace(/\/[^/]*$/, "");
+const quote = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+// dir is the focused pane's folder; on is its space's machine.
+function location() {
+  const f = focused();
+  const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
+  const space = spaces().find((s) => s.id === f?.space) ?? spaces().find((s) => s.active) ?? null;
+  const dir = (pane?.cwd ?? f?.cwd ?? space?.folder ?? "").replace(/\/+$/, "");
+  return { f, space, dir, on: space?.machine ?? null };
+}
+
+const fileOf = (dir, name) => ({ dir, file: `${dir}/${name}`, name, tool: name.startsWith("Razd") ? "razd" : "task" });
+
+// The nearest folder holding a taskfile; Razdfile.yml is preferred over Taskfile.yml.
+async function findProject(dir, on) {
+  for (let i = 0; i < DEPTH && dir && dir !== "/"; i++) {
+    const files = [];
+    for (const name of FILES) {
+      if (await readTextFile(`${dir}/${name}`, { on }).catch(() => null)) files.push(fileOf(dir, name));
+    }
+    if (files.length) return files;
+    const up = parent(dir);
+    if (!up || up === dir) break;
+    dir = up;
+  }
+  return [];
+}
+
+// `task --list --json` has no commands, so each task's own commands come from its summary.
+async function taskCommands(p, name, on) {
+  const r = await exec("task", ["--taskfile", p.file, "--dir", p.dir, "--summary", name], { cwd: p.dir, on }).catch(() => null);
+  if (r?.code !== 0) return [];
+  const body = r.stdout.split(/^commands:$/m)[1] ?? "";
+  return body
+    .split("\n")
+    .filter((line) => /^ - /.test(line))
+    .map((line) => line.slice(3).trim())
+    .filter((cmd) => !cmd.startsWith("Task: "));
+}
+
+async function listTasks(p, on) {
+  if (p.tool === "razd") {
+    const r = await exec("razd", ["--razdfile", p.file, "list", "--json"], { cwd: p.dir, on });
+    if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `exit ${r.code}`);
+    const data = JSON.parse(r.stdout.trim() || "[]");
+    return (Array.isArray(data) ? data : (data.tasks ?? [])).map((t) => ({
+      name: t.name,
+      desc: t.description ?? t.desc ?? "",
+      cmds: t.cmds ?? [],
+    }));
+  }
+  const r = await exec("task", ["--taskfile", p.file, "--dir", p.dir, "--list-all", "--json"], { cwd: p.dir, on });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `exit ${r.code}`);
+  const data = JSON.parse(r.stdout.trim() || "[]");
+  const tasks = Array.isArray(data) ? data : (data.tasks ?? []);
+  // Only for tasks without a description: one extra `task --summary` each, in parallel.
+  return Promise.all(
+    tasks.map(async (t) => ({
+      name: t.name,
+      desc: t.desc ?? t.description ?? "",
+      cmds: t.cmds ?? (t.desc ? [] : await taskCommands(p, t.name, on)),
+    })),
+  );
+}
+
+// Messages waiting for an agent to finish its turn: {terminal, name, text}.
+const QUEUE = "razd-tasks.queue";
+const ready = (status) => status === "idle" || status === "done";
+
+const commandLine = (p, name) =>
+  p.tool === "razd"
+    ? `razd -d ${quote(p.dir)} --razdfile ${quote(p.file)} ${name}`
+    : `task --dir ${quote(p.dir)} --taskfile ${quote(p.file)} ${name}`;
+
+export default class RazdTasks extends View {
+  init(_props, cx) {
+    this.dir = null;
+    this.on = null;
+    this.project = null;
+    this.tasks = [];
+    this.error = null;
+    this.note = null;
+    this.target = null;
+    this.pick = null;
+    this.hovered = null;
+    this.watched = null;
+    this.watchGen = 0;
+    this.reloading = false;
+    this.stamp = "";
+    cx.timer.every(1000, (cx) => this.sync(cx));
+    cx.timer.every(2000, (cx) => this.drain(cx));
+    this.sync(cx);
+    this.drain(cx);
+  }
+
+  // Reload when the pane's folder or space machine changes; the timer also re-arms a lost watch.
+  sync(cx) {
+    const { dir, on } = location();
+    if (dir === this.dir && on === this.on) return;
+    this.dir = dir;
+    this.on = on;
+    this.project = null;
+    this.tasks = [];
+    this.error = null;
+    this.note = null;
+    this.watched = null;
+    ++this.watchGen;
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      await this.load(cx);
+      cx.notify();
+    });
+  }
+
+  async load(cx) {
+    const dir = this.dir;
+    const on = this.on;
+    try {
+      const found = await findProject(dir, on);
+      if (this.dir !== dir) return;
+      this.stamp = await this.fileStamp(found[0]?.dir ?? dir, on);
+      if (!found.length) {
+        this.project = null;
+        this.tasks = [];
+        this.error = null;
+        this.follow(cx, { dir });
+        return;
+      }
+      const p = found.find((f) => f.file === this.pick) ?? found[0];
+      const tasks = await listTasks(p, on);
+      if (this.dir !== dir) return;
+      this.project = { ...p, found };
+      this.tasks = tasks;
+      this.error = null;
+      this.follow(cx, p);
+    } catch (e) {
+      if (this.dir === dir) this.error = String(e?.message ?? e);
+    }
+  }
+
+  queue() {
+    const q = shared(QUEUE);
+    return Array.isArray(q) ? q : [];
+  }
+
+  enqueue(terminal, name, text, cx) {
+    setShared(QUEUE, [...this.queue(), { terminal, name, text }]);
+    this.note = `Queued for ${name}`;
+    cx.notify();
+  }
+
+  unqueue(index, cx) {
+    setShared(QUEUE, this.queue().filter((_, i) => i !== index));
+    cx.notify();
+  }
+
+  // Send what waits for an agent that is idle or done, one message per agent per tick.
+  drain(cx) {
+    const q = this.queue();
+    if (!q.length) return;
+    const live = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
+    const busy = new Set();
+    const left = [];
+    let sent = 0;
+    this.cooldown ??= new Map();
+    for (const item of q) {
+      const pane = live.get(item.terminal);
+      if (!pane?.app) continue; // the agent is gone (or the pane is a shell now): drop it
+      // A send takes a moment to turn the agent "working": don't send the next one early.
+      const cool = (this.cooldown.get(item.terminal) ?? 0) > Date.now();
+      if (cool || busy.has(item.terminal) || !ready(pane.status)) {
+        busy.add(item.terminal);
+        left.push(item);
+        continue;
+      }
+      busy.add(item.terminal);
+      this.cooldown.set(item.terminal, Date.now() + 5000);
+      sent++;
+      cx.spawn(async (cx) => {
+        try {
+          await hc(["send", "--force", item.terminal, item.text]);
+        } catch (e) {
+          this.note = String(e?.message ?? e);
+          cx.notify();
+        }
+      });
+    }
+    if (left.length !== q.length) setShared(QUEUE, left);
+    if (sent) {
+      this.note = `Sent ${sent} queued message${sent === 1 ? "" : "s"}`;
+      cx.notify();
+    }
+  }
+
+  // Forget the running poll and read everything again.
+  async reload(cx) {
+    this.watched = null;
+    this.reloading = true;
+    ++this.watchGen;
+    await this.load(cx);
+    cx.notify();
+  }
+
+  // size:mtime of the four candidate files in one go; a save changes it.
+  async fileStamp(dir, on) {
+    const script = 'for f in "$@"; do stat -c "%s:%Y" "$f" 2>/dev/null || echo -; done';
+    const r = await exec("sh", ["-c", script, "stamp", ...FILES.map((name) => `${dir}/${name}`)], { cwd: dir, on }).catch(() => null);
+    return r?.code === 0 ? r.stdout.trim() : "";
+  }
+
+  // Re-list when a taskfile changes. One stat per 3 s while the window is visible; a
+  // generation counter makes a reload's own follow take over from the old loop.
+  follow(cx, p) {
+    if (this.watched === p.dir && !this.reloading) return;
+    this.reloading = false;
+    this.watched = p.dir;
+    const gen = ++this.watchGen;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await cx.sleep(3000);
+        if (gen !== this.watchGen) return;
+        if (window()?.visible === false) continue;
+        if ((await this.fileStamp(p.dir, this.on)) === this.stamp) continue;
+        if (gen !== this.watchGen) return;
+        await this.reload(cx);
+        return;
+      }
+    });
+  }
+
+  // Panes that take typing: shells and agents (an agent reports `app`).
+  targets(space) {
+    const tabs = new Set((space?.tabs ?? []).map((t) => t.id));
+    return panes().filter((p) => p.terminal && tabs.has(p.tab) && (p.program?.shell || p.app));
+  }
+
+  targetPane(ctx) {
+    const list = this.targets(ctx.space);
+    return list.find((p) => p.pane === this.target)
+      ?? list.find((p) => p.pane === ctx.f?.pane)
+      ?? list.find((p) => p.program?.shell)
+      ?? list[0]
+      ?? null;
+  }
+
+  // Show the pane the task runs in: its tab first, then focus.
+  focusPane(pane) {
+    const f = focused();
+    if (f?.tab !== pane.tab) run("tab.select", { id: pane.tab });
+    if (f?.pane !== pane.pane) run("pane.focus", { pane: pane.pane });
+  }
+
+  // The text an echo task carries; its quoted payload without the echo.
+  echoText(task) {
+    const echo = task.cmds.length === 1 && /^\s*echo\s+(?:(?:-e|-n)\s+)?(.*)$/.exec(task.cmds[0]);
+    return echo ? echo[1].replace(/^(["'])(.*)\1$/, "$2") : null;
+  }
+
+  // What an agent gets: "chat" a plain message, "cmd" a shell escape, else the echo
+  // text when there is one and a shell escape otherwise.
+  agentLine(p, task, mode) {
+    if (mode === "chat") return this.echoText(task) ?? (task.cmds.join(" && ") || task.name);
+    if (mode === "cmd") return `!${commandLine(p, task.name)}`;
+    return this.echoText(task) ?? `!${commandLine(p, task.name)}`;
+  }
+
+  // mode: "right" | "down" opens a new shell pane there and runs the task in it;
+  // otherwise it types into the chosen pane (mode picks message, command or both).
+  launch(p, task, mode, cx) {
+    this.note = null;
+    if (mode === "right" || mode === "down") return this.openPane(p, task, mode, cx);
+    const target = this.targetPane(location());
+    if (!target) {
+      this.note = "No pane in this space";
+      cx.notify();
+      return;
+    }
+    this.target = target.pane;
+    const line = target.program?.shell ? commandLine(p, task.name) : this.agentLine(p, task, mode);
+    this.focusPane(target);
+    cx.spawn(async (cx) => {
+      try {
+        const r = await hc(["send", "--force", target.terminal, line]);
+        this.note = r?.code ? String(r.stderr || r.stdout || `exit ${r.code}`).trim() : `Sent ${task.name} to ${target.program?.name ?? "shell"}`;
+      } catch (e) {
+        this.note = String(e?.message ?? e);
+      }
+      cx.notify();
+    });
+  }
+
+  // A fresh shell pane beside the focused one, running the task; it closes with its program.
+  openPane(p, task, direction, cx) {
+    const ctx = location();
+    if (!ctx.f?.pane) {
+      this.note = "No pane to split";
+      cx.notify();
+      return;
+    }
+    const tab = ctx.f.tab;
+    const known = new Set(panes().filter((q) => q.tab === tab).map((q) => q.pane));
+    run("pane.split", { direction, pane: ctx.f.pane });
+    cx.spawn(async (cx) => {
+      let pane;
+      for (let i = 0; i < 40 && !pane; i++) {
+        await cx.sleep(100);
+        pane = panes().find((q) => q.tab === tab && q.terminal && !known.has(q.pane));
+      }
+      if (!pane) {
+        this.note = "Could not open a pane";
+        cx.notify();
+        return;
+      }
+      this.target = pane.pane;
+      // Let the new shell finish starting before it takes the line.
+      for (let i = 0; i < 30 && pane.status; i++) {
+        await cx.sleep(100);
+        pane = panes().find((q) => q.pane === pane.pane);
+      }
+      await cx.sleep(300);
+      try {
+        await hc(["send", "--force", pane.terminal, commandLine(p, task.name)]);
+        this.note = `${task.name} → ${direction === "down" ? "below" : "right"}`;
+      } catch (e) {
+        this.note = String(e?.message ?? e);
+      }
+      cx.notify();
+    });
+  }
+
+  // A pane's program icon: a one-color glyph tinted with the theme, or a picture.
+  programIcon(program, size) {
+    const t = theme();
+    if (!program?.icon) return svg("mods/razd-tasks/play.svg").size(size).flex_none().text_color(program?.shell ? t.muted : t.accent);
+    return program.tint
+      ? svg(program.icon).size(size).flex_none().text_color(program.color && t[program.color] ? t[program.color] : program.shell ? t.muted : t.accent)
+      : image(program.icon).w(size).h(size).flex_none();
+  }
+
+  iconButton(id, icon, label, onClick) {
+    const t = theme();
+    return h_flex()
+      .id(id)
+      .h(20)
+      .w(20)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .rounded(5)
+      .text_color(t.muted)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(label)
+      .on_click(onClick)
+      .child(svg(icon).size(13));
+  }
+
+  // A strip of buttons for the layout's bottom row: new terminals and the default task.
+  renderBar() {
+    const t = theme();
+    const ctx = location();
+    const target = this.targetPane(ctx);
+    const p = this.project;
+    const defaultTask = this.tasks.find((task) => task.name === "default");
+    const button = (id, icon, label, onClick) =>
+      h_flex()
+        .id(id)
+        .h(22)
+        .px(6)
+        .gap(5)
+        .rounded(6)
+        .items_center()
+        .text_size(11)
+        .text_color(t.muted)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .tooltip(label)
+        .on_click(onClick)
+        .child(svg(icon).size(13).flex_none())
+        .child(label);
+    return h_flex()
+      .id("razd-bar")
+      .size_full()
+      .items_center()
+      .gap(2)
+      .px(6)
+      .bg(t.chrome)
+      .children([
+        button("bar-down", "mods/pane/split-down.svg", "New terminal", () => ctx.f?.pane && run("pane.split", { direction: "down", pane: ctx.f.pane })),
+        button("bar-right", "mods/pane/split-right.svg", "Split right", () => ctx.f?.pane && run("pane.split", { direction: "right", pane: ctx.f.pane })),
+        div().w(1).h(14).bg(t.border),
+        p && defaultTask
+          ? h_flex()
+              .id("bar-default")
+              .h(22)
+              .px(6)
+              .gap(5)
+              .rounded(6)
+              .items_center()
+              .text_size(11)
+              .text_color(t.muted)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .tooltip(`Run ${defaultTask.name} in ${target?.program?.name ?? "this space"}`)
+              .on_click((_e, cx) => this.launch(p, defaultTask, "down", cx))
+              .child(this.programIcon(target?.program, 13))
+              .child(`Run ${defaultTask.name}`)
+          : div().px(6).text_size(11).text_color(t.dim).child(p ? "No default task" : "No Razdfile here"),
+        div().flex_1(),
+        target ? div().text_size(11).text_color(t.dim).child(`→ ${target.name || target.program?.name || "shell"}`) : null,
+        this.note ? div().text_size(11).text_color(t.dim).child(this.note) : null,
+      ].filter(Boolean));
+  }
+
+  render(cx) {
+    if (props()?.bar) return this.renderBar();
+    const t = theme();
+    const ctx = location();
+    const p = this.project;
+    const target = this.targetPane(ctx);
+    const candidates = this.targets(ctx.space);
+
+    const chip = (pane, i) => {
+      const on = pane.pane === target?.pane;
+      return h_flex()
+        .id(`pane-${pane.pane}`)
+        .h(22)
+        .px(7)
+        .rounded(6)
+        .items_center()
+        .bg(on ? t.selected : t.raised)
+        .text_color(on ? t.foreground : t.muted)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => {
+          this.target = pane.pane;
+          this.focusPane(pane);
+          cx.notify();
+        })
+        .when(pane.status, (el) => el.child(div().flex_none().mr(5).size(6).rounded(3).bg(t[pane.status])))
+        .child(this.programIcon(pane.program, 12))
+        .child(div().ml(5).truncate().child(`${i + 1}: ${pane.name || pane.program?.name || "terminal"}`));
+    };
+
+    const runIcon = () => this.programIcon(target?.program, 13);
+
+    // One icon per way to run: beside (down), right, or into the chosen pane.
+    // All of a row's icons are dim until the row is hovered.
+    const modeIcon = (task, mode, icon, label, text) =>
+      h_flex()
+        .id(`task-${task.name}-${mode}`)
+        .h(20)
+        .w(20)
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(4)
+        .text_color(t.muted)
+        .opacity(this.hovered === task.name ? 1 : mode === "cmd" || mode === "chat" || mode === "queue" ? 0.8 : 0.4)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .tooltip(label)
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          if (mode === "queue" && target) this.enqueue(target.terminal, target.program?.name ?? "agent", text(), cx);
+          else this.launch(p, task, mode, cx);
+        })
+        .child(svg(icon).size(13));
+
+    const row = (task) =>
+      h_flex()
+        .id(`task-${task.name}`)
+        .h(28)
+        .px(8)
+        .gap(8)
+        .items_center()
+        .rounded(6)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_hover((hovered, cx) => {
+          this.hovered = hovered ? task.name : null;
+          cx.notify();
+        })
+        .on_click((_e, cx) => this.launch(p, task, "pane", cx))
+        .tooltip(!target ? "" : target.program?.shell ? commandLine(p, task.name) : this.agentLine(p, task, "auto"))
+        .child(runIcon())
+        .child(div().flex_none().font_semibold().text_color(t.foreground).child(task.name))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(task.desc || task.cmds.join(" && ")))
+        .child(modeIcon(task, "down", "mods/pane/split-down.svg", "Run in a new pane below"))
+        .child(modeIcon(task, "right", "mods/pane/split-right.svg", "Run in a new pane to the right"))
+        .when(!target?.program?.shell, (el) =>
+          el
+            .child(modeIcon(task, "chat", "mods/razd-tasks/chat.svg", "Send to the agent as a message"))
+            .child(modeIcon(task, "queue", "mods/razd-tasks/queue.svg", "Queue: send when the agent finishes", () => this.agentLine(p, task, "chat"))),
+        )
+        .child(modeIcon(task, "cmd", "mods/razd-tasks/play.svg", target?.program?.shell ? "Run the task in the chosen pane" : "Send as a shell command"));
+
+    const hint = (text) => div().p(2).text_size(11).text_color(t.dim).child(text);
+
+    return v_flex().id("razd-tasks").size_full().min_h(0).bg(t.surface).p(10).gap(6).text_size(12.5).children([
+      h_flex().gap(6).items_center().h(22).children([
+        ...(p?.found?.length > 1
+          ? p.found.map((f) =>
+              div()
+                .id(`file-${f.file}`)
+                .px(5)
+                .rounded(5)
+                .cursor_pointer()
+                .bg(f.file === p.file ? t.selected : t.raised)
+                .text_color(f.file === p.file ? t.foreground : t.muted)
+                .hover((s) => s.bg(t.hover))
+                .on_click((_e, cx) => {
+                  this.pick = f.file;
+                  cx.spawn((cx) => this.reload(cx));
+                })
+                .child(f.name),
+            )
+          : [
+              div().font_semibold().text_color(t.foreground).child(p?.tool ?? "razd"),
+              div().text_size(11).text_color(t.dim).truncate().child(p?.name ?? ""),
+            ]),
+        div().flex_1(),
+        this.iconButton("razd-refresh", "mods/razd-tasks/refresh.svg", "Reload", (_e, cx) => {
+          cx.spawn((cx) => this.reload(cx));
+        }),
+      ]),
+      div().text_size(11).text_color(t.dim).truncate().child(this.dir || ""),
+      h_flex().gap(4).items_center().overflow_hidden().children([
+        div().flex_none().text_size(11).text_color(t.dim).child("Run in"),
+        ...(candidates.length ? candidates.map(chip) : [hint("no shell or agent pane")]),
+      ]),
+      div()
+        .flex_1()
+        .min_h(0)
+        .overflow_y_scrollbar()
+        .gap(1)
+        .flex_col()
+        .when(this.error, (el) => el.child(hint(this.error)))
+        .when(!p && !this.error, (el) => el.child(hint(this.dir ? "No Razdfile.yml or Taskfile.yml here" : "Open a space to see its tasks")))
+        .when(p && !this.tasks.length && !this.error, (el) => el.child(hint("No tasks")))
+        .children(p ? this.tasks.map(row) : []),
+      this.renderQueue(t),
+      this.note ? hint(this.note) : null,
+    ].filter(Boolean));
+  }
+
+  // Waiting messages, oldest first; a click on a row drops it.
+  renderQueue(t) {
+    const queue = this.queue();
+    if (!queue.length) return null;
+    const live = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
+    return v_flex()
+      .id("razd-queue")
+      .flex_none()
+      .max_h(140)
+      .gap(1)
+      .border_t(1)
+      .border_color(t.border)
+      .pt(4)
+      .children(
+        queue.slice(0, 12).map((item, i) => {
+          const pane = live.get(item.terminal);
+          return h_flex()
+            .id(`queue-${i}`)
+            .h(20)
+            .gap(6)
+            .items_center()
+            .rounded(4)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .tooltip(`${pane ? "Waiting for " + (pane.status ?? "the agent") : "Agent gone"} — click to drop`)
+            .on_click((_e, cx) => this.unqueue(i, cx))
+            .child(svg("mods/razd-tasks/queue.svg").size(11).flex_none().text_color(t.dim))
+            .child(div().flex_none().text_size(11).text_color(pane ? t.accent : t.dim).child(item.name))
+            .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(item.text))
+            .child(div().flex_none().text_size(11).text_color(t.dim).child("×"));
+        }),
+      );
+  }
+}
