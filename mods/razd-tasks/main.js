@@ -1182,7 +1182,9 @@ export default class RazdTasks extends View {
     const shown = queue.map((item, i) => ({ item, i })).filter(({ item }) => live.get(item.terminal)?.tab === tab);
     const hidden = queue.filter((item) => live.has(item.terminal) && live.get(item.terminal).tab !== tab).length;
     if (!shown.length && !hidden) return null;
-    // One block per agent: its name and status, then the messages waiting for it.
+    // One block per pane: two agents can share a program name, so a group is
+    // labelled with the same index its `Run in` chip has.
+    const order = new Map(this.targets().map((p, i) => [p.terminal, i + 1]));
     const groups = new Map();
     for (const entry of shown) {
       const list = groups.get(entry.item.terminal) ?? [];
@@ -1208,8 +1210,14 @@ export default class RazdTasks extends View {
                 .gap(5)
                 .items_center()
                 .when(pane?.status, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t[pane.status])))
-                .child(div().flex_none().text_size(11).text_color(t.foreground).child(pane?.program?.name ?? list[0].item.name))
-                .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(pane?.status ?? "waiting"))
+                .child(
+                  div()
+                    .flex_none()
+                    .text_size(11)
+                    .text_color(t.foreground)
+                    .child(`${order.get(terminal) ?? ""}${order.has(terminal) ? ": " : ""}${this.paneLabel(pane) || list[0].item.name}`),
+                )
+                .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(pane ? (pane.status ?? "shell") : "pane gone"))
                 .child(div().flex_none().text_size(11).text_color(t.dim).child(`${list.length}`))
                 .child(
                   div()

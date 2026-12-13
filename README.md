@@ -111,8 +111,10 @@ Waiting work lives in `shared("razd-tasks.queue")`, one entry per item
 next item to a free terminal — an agent whose status is `idle` or `done`, or a
 shell whose foreground process is the shell itself — then holds that terminal for
 5 s so it can start working. Entries for terminals that are gone are dropped. The
-bottom of the panel lists the queue; clicking a row drops that item, and the `×`
-at the right of an agent's header drops everything waiting for it.
+bottom of the panel lists the queue, one block per pane; the block's header names
+the pane the way its `Run in` chip does (`2: oh-my-pi`), so two agents sharing a
+program name stay apart. Clicking a row drops that item, and the `×` at the right
+of a block's header drops everything waiting for that pane.
 
 To an agent the panel sends `hc send <t> <text>` without `--force` (so a
 dialog in front of it is never answered for you) and without `--wait`: herdr
