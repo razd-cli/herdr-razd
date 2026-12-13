@@ -32,23 +32,28 @@ Each row has icons on the right:
 | split down / split right | opens a new pane that way and runs the task there |
 | 💬 chat (agents only) | sends the task to the agent as a message: `echo hi` → `hi`, anything else as its text |
 | ▶ cmd | sends the command line, escaped for the agent (`!razd … hello`) |
-| ⏱ queue (agents only) | queues the chat message; it is sent once the agent is idle or done |
+| ⏱ queue | agents: queues the chat message, sent once the agent is idle or done. shells: queues the command, run once the shell is free |
 
-The `Run in` chips pick the target: any terminal of the active space, shell or
-agent, with the agent's status dot. Clicking the row itself runs the task in
+The `Run in` chips pick the target: the shells and agents of the tab being shown,
+with the status dot of an agent. Clicking the row itself runs the task in
 whichever way suits the target.
 
 ## Message queue
 
-Waiting messages live in `shared("razd-tasks.queue")`, one entry per message
-(`{terminal, name, text}`). A 2 s timer sends the next one to an agent whose
-status is `idle` or `done`, then holds that terminal for 5 s so the agent can
-start working. Entries for panes that are gone are dropped. The bottom of the
-panel lists the queue; clicking a row drops that message.
+Waiting work lives in `shared("razd-tasks.queue")`, one entry per item
+(`{terminal, name, text, kind}`; `kind` is `chat` or `cmd`). A 2 s timer sends the
+next item to a free terminal — an agent whose status is `idle` or `done`, or a
+shell whose foreground process is the shell itself — then holds that terminal for
+5 s so it can start working. Entries for terminals that are gone are dropped. The
+bottom of the panel lists the queue; clicking a row drops that item.
 
 The panel lists only messages for the shown tab, one block per agent (status dot,
 name, count) with its messages under it; messages queued for other tabs are
 summed in `N more in other tabs` and still get delivered.
+
+A shell is free when the process in front of it is the shell itself
+(`hc get <t>`: `foreground.pid === pid`); while a task runs there, the foreground
+process is that task, so a queued command waits.
 
 Agents report their state with `OSC 7501;state=idle:app=<name>`; that is what
 `idle` in the queue logic means.
