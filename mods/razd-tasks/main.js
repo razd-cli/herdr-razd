@@ -2,7 +2,7 @@
 // run in a shell pane of the active space.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, terminals, focused, exec, hc, readTextFile, theme, checking, run, props, window, shared, setShared } from "herdr";
+import { spaces, panes, terminals, focused, exec, hc, readTextFile, theme, checking, run, props, window, shared, setShared, openOverlay } from "herdr";
 
 const FILES = ["Razdfile.yml", "Razdfile.yaml", "Taskfile.yml", "Taskfile.yaml"];
 const DEPTH = 5;
@@ -563,16 +563,16 @@ export default class RazdTasks extends View {
         .child(runIcon())
         .child(div().flex_none().font_semibold().text_color(t.foreground).child(task.name))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(task.desc || task.cmds.join(" && ")))
+        // Talking to an agent comes first; splits open panes, so they sit after it.
+        .when(!this.isShell(target), (el) =>
+          el
+            .child(modeIcon(task, "chat", "mods/razd-tasks/chat.svg", "Send the message now"))
+            .child(
+              modeIcon(task, "queue-chat", "mods/razd-tasks/queue-chat.svg", "Queue the message: sent when the agent is free", () => this.agentLine(p, task, "chat"), "chat"),
+            ),
+        )
         .child(modeIcon(task, "down", "mods/pane/split-down.svg", "Run in a new pane below"))
         .child(modeIcon(task, "right", "mods/pane/split-right.svg", "Run in a new pane to the right"))
-        .when(!this.isShell(target), (el) =>
-          el.child(modeIcon(task, "chat", "mods/razd-tasks/chat.svg", "Send the message now")),
-        )
-        .when(!this.isShell(target), (el) =>
-          el.child(
-            modeIcon(task, "queue-chat", "mods/razd-tasks/queue-chat.svg", "Queue the message: sent when the agent is free", () => this.agentLine(p, task, "chat"), "chat"),
-          ),
-        )
         .child(modeIcon(task, "queue", "mods/razd-tasks/queue.svg", "Queue the command: runs when the pane is free", () => (this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, "cmd")), "cmd"))
         .child(modeIcon(task, "cmd", "mods/razd-tasks/play.svg", this.isShell(target) ? "Run the command now" : "Send the command now"));
 
@@ -648,6 +648,19 @@ export default class RazdTasks extends View {
           .child(div().flex_1().text_size(11).text_color(t.dim).child("History"))
           .child(
             div()
+              .id("history-all")
+              .px(4)
+              .text_size(11)
+              .text_color(t.dim)
+              .cursor_pointer()
+              .hover((s) => s.text_color(t.foreground))
+              .tooltip(`All ${history.length} runs`)
+              .on_click((_e, _cx) => openOverlay({ mod: "razd-tasks-history", kind: "dialog", width: 680, height: 460 }))
+              .child("all"),
+          )
+          .child(
+            div()
+              .px(4)
               .text_size(11)
               .text_color(t.dim)
               .cursor_pointer()
@@ -659,7 +672,7 @@ export default class RazdTasks extends View {
               })
               .child("clear"),
           ),
-        ...history.slice(0, 8).map((entry) =>
+        ...history.slice(0, 6).map((entry) =>
           h_flex()
             .id(`history-${entry.id}`)
             .h(18)

@@ -29,11 +29,14 @@ Each row has icons on the right:
 
 | Icon | What it does |
 | --- | --- |
-| split down / split right | opens a new pane that way and runs the task there |
 | 💬 message (agents only) | sends the task to the agent now as a message: `echo hi` → `hi`, anything else as its text |
 | 💬⏱ message, later (agents only) | queues that message; sent once the agent is idle or done |
+| split down / split right | opens a new pane that way and runs the task there |
 | ⏱ command, later | queues the command line; runs once the pane is free |
 | ▶ command | runs the command line now: in the shell, or `!razd … hello` to the agent |
+
+Icons run left to right in that order: talking to an agent first, then opening
+panes, then running the command.
 
 The `Run in` chips pick the target: the shells and agents of the tab being shown,
 with the status dot of an agent. Clicking the row itself runs the task in
@@ -52,9 +55,10 @@ The panel lists only messages for the shown tab, one block per agent (status dot
 name, count) with its messages under it; messages queued for other tabs are
 summed in `N more in other tabs` and still get delivered.
 
-Below the tasks: the queue, then the run history (last 60, newest first) with
-what ran, where and how long ago. Clicking a history row runs that task again;
-`clear` empties it. History lives in `shared("razd-tasks.history")`.
+Below the tasks: the queue, then the run history — the newest six, with what ran,
+where and how long ago. Clicking a history row runs that task again; `all` opens
+`mods/razd-tasks-history` in a dialog with the whole list (last 60); `clear`
+empties it. History lives in `shared("razd-tasks.history")`.
 
 A shell is free when the process in front of it is the shell itself
 (`hc get <t>`: `foreground.pid === pid`); while a task runs there, the foreground
