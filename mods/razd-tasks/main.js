@@ -58,6 +58,7 @@ async function listTasks(p, on) {
       name: t.name,
       desc: t.description ?? t.desc ?? "",
       cmds: t.cmds ?? [],
+      deps: t.deps ?? [],
     }));
   }
   const r = await exec("task", ["--taskfile", p.file, "--dir", p.dir, "--list-all", "--json"], { cwd: p.dir, on });
@@ -70,6 +71,7 @@ async function listTasks(p, on) {
       name: t.name,
       desc: t.desc ?? t.description ?? "",
       cmds: t.cmds ?? (t.desc ? [] : await taskCommands(p, t.name, on)),
+      deps: t.deps ?? [],
     })),
   );
 }
@@ -338,9 +340,10 @@ export default class RazdTasks extends View {
   }
 
   // A task's commands as separate lines. An echo step becomes just its text — a
-  // message; any other step keeps its `!` so the agent runs it.
+  // message; any other step keeps its `!` so the agent runs it. Dependencies come
+  // first, the way razd runs them.
   agentLines(task) {
-    const steps = task.cmds.length ? task.cmds : [task.name];
+    const steps = this.withDeps(task);
     return steps.map((cmd) => {
       const echo = /^\s*echo\s+(?:(?:-e|-n)\s+)?(.*)$/.exec(cmd);
       if (echo) return echo[1].replace(/^(["'])(.*)\1$/, "$2");
@@ -348,9 +351,21 @@ export default class RazdTasks extends View {
     });
   }
 
+  // The task's own commands preceded by each dependency's, depth first, once each.
+  withDeps(task, seen = new Set()) {
+    if (seen.has(task.name)) return [];
+    seen.add(task.name);
+    const before = (task.deps ?? []).flatMap((name) => {
+      const dep = this.tasks.find((t) => t.name === name);
+      return dep ? this.withDeps(dep, seen) : [];
+    });
+    return [...before, ...(task.cmds.length ? task.cmds : [task.name])];
+  }
+
   // Every command is an echo, so the task is just things to say.
   echoOnly(task) {
-    return task.cmds.length > 0 && task.cmds.every((cmd) => /^\s*echo\s+/.test(cmd));
+    const steps = this.withDeps(task);
+    return steps.length > 0 && steps.every((cmd) => /^\s*echo\s+/.test(cmd));
   }
 
   // What an agent gets: "chat" the task's commands as messages, "cmd" a shell escape,

@@ -46,7 +46,8 @@ whichever way suits the target.
 
 A task with several `cmds` is one task, not one shell line: each command goes to
 an agent on its own (queued one entry per command, or sent in order with 1.5 s
-between them). An `echo` step loses its `echo` and goes as its text — a message;
+between them). A task's `deps` come first, each once, the way razd runs them.
+An `echo` step loses its `echo` and goes as its text — a message;
 any other step goes as `!command`, so the agent runs it. A task with real commands
 still goes as `!razd … <task>` when you click the row, so it runs in one go.
 
