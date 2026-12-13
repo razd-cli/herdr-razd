@@ -71,6 +71,19 @@ the theme, scrolled inside the panel.
   default shown. `Local` shows only when a second list exists or it is folded.
 - `razd list --json` (Razdfile) or `task --list-all --json` (Taskfile; a task
   with no description gets one `task --summary` for its commands).
+- `Taskfile.extra.yml` beside the project's taskfile is the folder's own list:
+  an `Extra` heading with `edit`, a `+ Extra` row when the file is absent, and a
+  form (`props().edit`) that writes it. The file is Taskfile v3 as JSON, so
+  `task` reads it; the form refuses hand-written YAML, a stale snapshot, and a
+  remote machine. Its tasks fold from the heading (`razd-tasks.extra`) and have
+  an `extra` chip in `File`.
+- Under `Run in`, a **One-off message** row opens the dialog (`props().oneOff`):
+  a field, **Paste an image**, Cancel/Send. `Enter`/Send adds one
+  `razd-tasks.queue` entry for the pane `Run in` picked (chat to an agent, cmd
+  to a shell); nothing is saved. A paste runs `sh` + `wl-paste --type image/png`
+  (xclip fallback) into `$TMPDIR/razd-tasks/paste-<time>.png` and appends that
+  path to the text; an empty clipboard (exit 3) reports it and leaves no file.
+  The dialog is this machine's only: a remote space's clipboard is not this one.
 - `Run in` picks the target; clicking a row runs the task there. Shell: one
   command line. Agent: an `echo` step becomes its text, any other step goes as
   `!command`, dependencies first, each once.
@@ -91,9 +104,11 @@ the theme, scrolled inside the panel.
 
 One mod and one patched copy:
 
-- `mods/razd-tasks` — one mod, three faces: the panel, the history dialog
-  (`props().overlay`) and the right-click task menu (`props().menu`). `mod.json`:
-  `{"place":"right","size":300,"title":"Razd tasks","palette":[{"title":"Razd tasks: open the panel","command":"razd-tasks.toggle"},{"title":"Razd tasks: run history","command":"razd-tasks.history"},{"title":"Razd tasks: show or hide global tasks","command":"razd-tasks.global"},{"title":"Razd tasks: show or hide the project's tasks","command":"razd-tasks.local"}]}`
+- `mods/razd-tasks` — one mod, five faces: the panel, the history dialog (`props().overlay`),
+  the extra-list form (`props().edit`), the one-off message dialog
+  (`props().oneOff`) and the right-click task menu (`props().menu`). `extra.js` holds the extra file's format (and
+  `extra.test.mjs` tests it). `mod.json`:
+  `{"place":"right","size":300,"title":"Razd tasks","palette":[{"title":"Razd tasks: open the panel","command":"razd-tasks.toggle"},{"title":"Razd tasks: run history","command":"razd-tasks.history"},{"title":"Razd tasks: show or hide global tasks","command":"razd-tasks.global"},{"title":"Razd tasks: show or hide the project's tasks","command":"razd-tasks.local"},{"title":"Razd tasks: edit the extra list","command":"razd-tasks.extra"},{"title":"Razd tasks: one-off message","command":"razd-tasks.oneoff"}]}`
   (`words` cut here for space). The dialog copy skips the timers and the
   taskfile: it only reads `shared("razd-tasks.history")`.
 - `mods/sheet-tabs-razd` — made by `install.sh` from the shipped `sheet-tabs`:
@@ -102,16 +117,16 @@ One mod and one patched copy:
   popup retargeted to the copy.
 
 `herdr` functions: `spaces`, `panes`, `terminals`, `focused`, `exec`, `hc`,
-`readTextFile`, `theme`, `checking`, `run`, `props`, `window`, `shared`,
-`setShared`, `settings`, `layout`, `nextCommand`, `openOverlay`.
+`readTextFile`, `writeTextFile`, `theme`, `checking`, `run`, `props`, `window`,
+`shared`, `setShared`, `settings`, `layout`, `nextCommand`, `openOverlay`.
 `gpui-kit`/`gpui-base`: `View`, `div`, `svg`, `image`, `v_flex`, `h_flex`,
-`Editor`, `EditorState`.
+`Editor`, `EditorState`, `InputState`, `Input`, `TextareaState`, `Textarea`.
 
 Commands: `pane.split`, `pane.focus`, `tab.select`, `layout.show`,
 `layout.hide`, `layout.select`. Programs: `razd`, `task`, `sh` (file stamps),
 `hc` (`send`, `get`). Art: `razd.svg` (the Razd logo, recolored to
 `currentColor`), `play.svg`, `queue.svg`, `queue-chat.svg`, `chat.svg`,
-`refresh.svg`, `close.svg`, `chevron-{right,down}.svg`.
+`refresh.svg`, `close.svg`, `plus.svg`, `file.svg`, `chevron-{right,down}.svg`.
 
 ## Watch out
 

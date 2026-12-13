@@ -52,6 +52,25 @@ repository root; it is safe to repeat.
   copy of the panel agrees, and they survive a restart. The `Local` heading
   appears only when there is a second list, or when the project's own list is
   folded.
+- **Extra**: a list of your own, one per folder, in `Taskfile.extra.yml` beside
+  the project's taskfile. Its tasks come under an `Extra` heading with an
+  `edit` link, and `Tasks N` counts them. The `edit` link (or **Razd tasks: edit
+  the extra list**, or `+ Extra` when the folder has none yet) opens a form: one
+  block per task with its name, its description and its commands, one command
+  per line; `Add a task` and `×` add and drop rows; `Save` writes the file and
+  the panel re-reads it within 3 s. `Enter` in the name jumps to the
+  description, and there to the commands, where it starts a new line; the
+  commands box is monospaced and grows to eight lines. A blank row or a blank
+  line is dropped on save, so an untouched new list saves as empty. The list
+  folds from its heading
+  (`razd-tasks.extra`) and its `extra` chip opens it in `File`.
+  The file is a Taskfile v3 written as JSON — JSON is valid YAML, so `task`
+  reads and runs it (razd accepts no other file name, so an extra task runs
+  through `task` even in a Razdfile project). Saving is refused when the file
+  changed under the form, and when the file was written by hand (YAML): its
+  tasks still list and run, but the form does not rewrite it — edit it in `File`
+  instead. The form writes only on this machine; on another machine's space the
+  panel lists the file but refuses to save.
 - A task with more than one step (its `deps` plus its `cmds`) gets a chevron: it
   opens into one 18 px line per step, `dep` marked in the theme's blue. Closed,
   the row reads `N steps · <first step>`.
@@ -102,6 +121,19 @@ click; the menu is there when the glyphs are not enough to tell them apart.
 The `Run in` chips pick the target: the shells and agents of the tab being shown,
 with the status dot of an agent. Clicking the row itself runs the task in
 whichever way suits the target.
+
+A **One-off message** row sits under them (also **Razd tasks: one-off message** in
+the palette): it opens a small dialog with one field, addressed to the pane
+`Run in` picks now. `Enter` or `Send` queues the text for that pane — a message to
+an agent, a command line to a shell — and the dialog closes. Nothing is written
+to any file, so it is for a unique message under this project.
+
+A screenshot in the clipboard can go with it: `Ctrl+V` in the field (or **Paste an
+image**) runs `wl-paste --type image/png` (xclip when there is no `wl-paste`) and
+saves the picture as `$TMPDIR/razd-tasks/paste-<time>.png`, then appends that path
+to the message — so the agent receives a file path it can open. An empty
+clipboard says so instead of writing a file. The folder is never cleaned up; it
+is in the temp folder, so the system's own cleanup takes it.
 
 ## Message queue
 

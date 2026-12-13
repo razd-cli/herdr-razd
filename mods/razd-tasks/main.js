@@ -1,8 +1,9 @@
 // Tasks from the space's Razdfile.yml (Taskfile.yml when there is no Razdfile),
 // run in a shell pane of the active space.
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, terminals, focused, exec, hc, readTextFile, home, theme, checking, run, props, window, shared, setShared, settings, layout, nextCommand, openOverlay, closeOverlay } from "herdr";
+import { v_flex, h_flex, Editor, EditorState, InputState, Input, TextareaState, Textarea } from "gpui-base";
+import { spaces, panes, terminals, focused, exec, hc, readTextFile, writeTextFile, home, theme, checking, run, props, window, shared, setShared, settings, layout, nextCommand, openOverlay, closeOverlay } from "herdr";
+import { EXTRA, parseExtra, extraText, rowError } from "./extra.js";
 
 const FILES = ["Razdfile.yml", "Razdfile.yaml", "Taskfile.yml", "Taskfile.yaml"];
 // Tasks that belong to no project: the person's own file in ~.
@@ -28,10 +29,36 @@ const withoutTerminal = (queue, terminal) => queue.filter((item) => item.termina
 // What a context menu hands back to the panel: it may be a copy in another VM
 // frame, so the choice travels through shared state.
 const PICK = "razd-tasks.pick";
-const findTask = (tasks, globalTasks, file, name) =>
-  [...tasks, ...globalTasks].find((t) => t.src.file === file && t.name === name) ?? null;
+const findTask = (all, file, name) => all.find((t) => t.src.file === file && t.name === name) ?? null;
 
 const fileOf = (dir, name) => ({ dir, file: `${dir}/${name}`, name, tool: name.startsWith("Razd") ? "razd" : "task" });
+
+// The folder's extra list, if it exists. It is a Taskfile (razd refuses other file
+// names), so it runs through `task` even when the folder's own taskfile is a Razdfile.
+async function extraProject(dir, on) {
+  const file = `${dir}/${EXTRA}`;
+  if (!(await readTextFile(file, { on }).catch(() => null))) return null;
+  return { ...fileOf(dir, EXTRA), id: "extra", tool: "task" };
+}
+
+// Saves the clipboard's image in the temp folder (Wayland's wl-paste, else xclip) and
+// returns its path; null when the clipboard holds none. This machine only: a remote
+// space's clipboard is not the one a paste came from.
+async function saveClipboardImage() {
+  const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
+  const script = [
+    'd="${TMPDIR:-/tmp}/razd-tasks"',
+    'mkdir -p "$d" || exit 1',
+    'out="$d/paste-$1.png"',
+    'if command -v wl-paste >/dev/null 2>&1; then wl-paste --type image/png --no-newline >"$out" 2>/dev/null',
+    'elif command -v xclip >/dev/null 2>&1; then xclip -selection clipboard -t image/png -o >"$out" 2>/dev/null',
+    'else exit 127; fi',
+    '[ -s "$out" ] || { rm -f "$out"; exit 3; }',
+    'printf %s "$out"',
+  ].join("\n");
+  const r = await exec("sh", ["-c", script, "paste", stamp]).catch(() => null);
+  return r?.code === 0 ? r.stdout.trim() : null;
+}
 
 // The nearest folder holding a taskfile; Razdfile.yml is preferred over Taskfile.yml.
 async function findProject(dir, on) {
@@ -94,8 +121,13 @@ async function listTasks(p, on) {
     }));
   }
   const r = await exec("task", ["--taskfile", p.file, "--dir", p.dir, "--list-all", "--json"], { cwd: p.dir, on });
-  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `exit ${r.code}`);
-  const data = JSON.parse(r.stdout.trim() || "[]");
+  // An empty task map exits 1 with valid JSON: parse first, and fail only on no JSON.
+  let data;
+  try {
+    data = JSON.parse(r.stdout.trim() || "[]");
+  } catch {
+    throw new Error((r.stderr || r.stdout).trim() || `exit ${r.code}`);
+  }
   const tasks = Array.isArray(data) ? data : (data.tasks ?? []);
   // Only for tasks without a description: one extra `task --summary` each, in parallel.
   return Promise.all(
@@ -116,6 +148,7 @@ const HISTORY = "razd-tasks.history";
 // Whether a file's tasks show (shared, so every copy of the panel agrees).
 const GLOBAL_ON = "razd-tasks.global";
 const LOCAL_ON = "razd-tasks.local";
+const EXTRA_ON = "razd-tasks.extra";
 const HISTORY_MAX = 60;
 // Shared state comes back as copies, so a queue item is tracked by its id.
 const timeAgo = (ms) => {
@@ -183,13 +216,15 @@ const openHistory = () => openOverlay({ mod: "razd-tasks", kind: "dialog", width
 
 const commandLine = (p, name) =>
   p.tool === "razd"
-    ? `razd -d ${quote(p.dir)} --razdfile ${quote(p.file)} ${name}`
-    : `task --dir ${quote(p.dir)} --taskfile ${quote(p.file)} ${name}`;
+    ? `razd -d ${quote(p.dir)} --razdfile ${quote(p.file)} ${quote(name)}`
+    : `task --dir ${quote(p.dir)} --taskfile ${quote(p.file)} ${quote(name)}`;
 
 export default class RazdTasks extends View {
   init(_props, cx) {
     // A right-click menu: a popup copy that only lists actions for one task.
     this.menu = props()?.menu ?? null;
+    // The extra list's form, when this copy is that dialog.
+    this.edit = props()?.edit ?? null;
     // The dialog copy only reads the history: no polling, no queue, no taskfile.
     this.isDialog = Boolean(props()?.overlay) && !this.menu;
     this.tested = null;
@@ -199,6 +234,9 @@ export default class RazdTasks extends View {
     this.tasks = [];
     this.global = null;
     this.globalTasks = [];
+    // The folder's own extra list, when the panel keeps one there.
+    this.extra = null;
+    this.extraTasks = [];
     this.filePick = null;
     this.error = null;
     this.note = null;
@@ -214,6 +252,21 @@ export default class RazdTasks extends View {
     this.watchGen = 0;
     this.reloading = false;
     this.stamp = "";
+    // The form: one row per task, each row's fields retained here.
+    this.formRows = [];
+    this.formText = null;
+    this.formForeign = false;
+    this.formBusy = false;
+    this.formError = null;
+    // The one-off message's dialog (`props().oneOff`): type text, paste a screenshot,
+    // send it to the chosen pane — nothing is saved.
+    this.oneOff = props()?.oneOff ?? null;
+    this.oneOffText = null;
+    this.oneOffImage = null;
+    this.oneOffError = null;
+    this.oneOffBusy = false;
+    if (this.oneOff) return this.loadOneOff(cx);
+    if (this.edit) return this.loadEdit(cx);
     if (this.isDialog || this.menu) return;
     cx.timer.every(1000, (cx) => {
       this.sync(cx);
@@ -231,6 +284,8 @@ export default class RazdTasks extends View {
         if (c === "history") openHistory();
         if (c === "global") { this.toggleGlobal(cx); cx.notify(); }
         if (c === "local") { this.toggleLocal(cx); cx.notify(); }
+        if (c === "extra") { this.openExtra(cx); cx.notify(); }
+        if (c === "oneoff") { this.openOneOff(cx); cx.notify(); }
       }
     });
   }
@@ -245,6 +300,8 @@ export default class RazdTasks extends View {
     this.tasks = [];
     this.global = null;
     this.globalTasks = [];
+    this.extra = null;
+    this.extraTasks = [];
     this.filePick = null;
     this.error = null;
     this.note = null;
@@ -260,36 +317,51 @@ export default class RazdTasks extends View {
     });
   }
 
-  // Two sources of tasks: the project's taskfile and the global one in ~/.razd.
-  // They are listed together; File shows whichever chip is picked.
+  // Three sources of tasks: the project's taskfile, the global one in ~/.razd, and
+  // the folder's extra list the panel writes. They are listed together; File shows
+  // whichever chip is picked.
   async load(cx) {
     const dir = this.dir;
     const on = this.on;
     try {
       const found = await findProject(dir, on);
       const global = await globalProject(on);
+      // The extra list sits beside the project's taskfile, else in the pane's folder.
+      const extraFile = `${found[0]?.dir ?? dir}/${EXTRA}`;
+      const extra = await extraProject(found[0]?.dir ?? dir, on);
       if (this.dir !== dir) return;
-      this.stamp = await this.fileStamp([...found, ...(global ? [global] : [])].map((f) => f.file), on);
+      const sources = [...found, ...(global ? [global] : []), ...(extra ? [extra] : [])];
+      const watched = [...sources.map((f) => f.file), extraFile];
+      this.stamp = await this.fileStamp(watched, on);
       this.project = found.length ? { ...(found.find((f) => f.file === this.pick) ?? found[0]), found } : null;
       this.global = global;
+      this.extra = extra;
       this.error = null;
       const own = this.project ? await listTasks(this.project, on).catch((e) => { this.error = String(e?.message ?? e); return []; }) : [];
-      const extra = global ? await listTasks(global, on).catch((e) => { this.error = String(e?.message ?? e); return []; }) : [];
+      const glob = global ? await listTasks(global, on).catch((e) => { this.error = String(e?.message ?? e); return []; }) : [];
+      const mine = extra ? await listTasks(extra, on).catch((e) => { this.error = String(e?.message ?? e); return []; }) : [];
       if (this.dir !== dir) return;
-      // Both files are listed, even when a name appears in each: the section and
+      // Every file is listed, even when a name appears in each: the section and
       // each task's own `src` decide which file runs.
       for (const t of own) t.src = this.project;
       this.tasks = own;
-      for (const t of extra) t.src = global;
-      this.globalTasks = extra;
+      for (const t of glob) t.src = global;
+      this.globalTasks = glob;
+      for (const t of mine) t.src = extra;
+      this.extraTasks = mine;
       // File shows the picked chip's file; without a pick, the project's (else global).
-      const files = [...(this.project?.found ?? []), ...(global && this.showGlobal ? [global] : [])];
+      const files = [
+        ...(this.project?.found ?? []),
+        ...(global && this.showGlobal ? [global] : []),
+        ...(extra ? [extra] : []),
+      ];
       const shown = files.find((f) => f.id === this.filePick)
         ?? files.find((f) => f.file === this.filePick)
         ?? this.project
-        ?? global;
+        ?? global
+        ?? extra;
       this.setCode(shown ? await readTextFile(shown.file, { on }).catch(() => null) : undefined);
-      this.follow(cx, [...found, ...(global ? [global] : [])].map((f) => f.file));
+      this.follow(cx, watched);
     } catch (e) {
       if (this.dir === dir) this.error = String(e?.message ?? e);
     }
@@ -320,8 +392,12 @@ export default class RazdTasks extends View {
   }
 
   close() {
+    this.oneOffText?.release();
+    this.oneOffText = null;
     this.code?.release();
     this.code = null;
+    for (const row of this.formRows) for (const state of [row.name, row.desc, row.cmds]) state.release();
+    this.formRows = [];
   }
 
   queue() {
@@ -352,6 +428,180 @@ export default class RazdTasks extends View {
     this.flip(LOCAL_ON, () => this.showLocal, cx);
   }
 
+  // The folder's own extra list, hidden the same way.
+  get showExtra() {
+    return shared(EXTRA_ON) !== false;
+  }
+
+  toggleExtra(cx) {
+    this.flip(EXTRA_ON, () => this.showExtra, cx);
+  }
+
+  // The source tag keeping a row's element ids apart: one name can sit in every file.
+  tag(task) {
+    return task.src === this.global ? "g-" : task.src === this.extra ? "x-" : "";
+  }
+
+  // The one-off dialog, addressed to the pane `Run in` picked now.
+  openOneOff(cx) {
+    const target = this.targetPane(location());
+    if (!target) {
+      this.note = "No pane in this space";
+      cx.notify();
+      return;
+    }
+    openOverlay({
+      mod: "razd-tasks",
+      kind: "dialog",
+      width: 460,
+      height: 240,
+      props: { oneOff: { terminal: target.terminal, name: this.paneLabel(target), kind: this.isShell(target) ? "cmd" : "chat" } },
+    });
+  }
+
+  // The form's dialog, for the extra list of this folder's taskfile folder.
+  openExtra(cx) {
+    const dir = this.extra?.dir ?? this.project?.dir ?? location().dir;
+    if (!dir) {
+      this.note = "No folder to keep a list in";
+      cx.notify();
+      return;
+    }
+    openOverlay({ mod: "razd-tasks", kind: "dialog", width: 660, height: 540, props: { edit: { dir, on: this.on } } });
+  }
+
+  // The extra list's form: one row per task, written back as a Taskfile v3 in JSON.
+  // undefined text: not read yet; null: absent; a string the panel did not write is
+  // kept as is (the form refuses to rewrite it).
+  loadEdit(cx) {
+    const { dir, on } = this.edit;
+    this.formRows = [];
+    this.formError = on ? "The extra list is written on this machine only" : null;
+    this.formText = null;
+    this.formForeign = false;
+    this.formBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const text = await readTextFile(`${dir}/${EXTRA}`, { on }).catch(() => null);
+        const parsed = parseExtra(text);
+        this.formText = text;
+        this.formForeign = text !== null && parsed === null;
+        // A new or empty list opens with one blank row, so the form is usable as it appears.
+        const rows = parsed && parsed.rows.length ? parsed.rows : [{}];
+        this.formRows = rows.map((r) => this.formRow(r));
+        if (this.formRows.length === 1 && !this.formRows[0].name.value()) this.formRows[0].name.focus();
+      } catch (e) {
+        this.formError = `Could not open the form: ${String(e?.message ?? e)}`;
+      }
+      this.formBusy = false;
+      cx.notify();
+    });
+  }
+
+  formRow(r = { name: "", desc: "", cmds: [] }) {
+    const name = InputState.new({ value: r.name, placeholder: "task name" });
+    const desc = InputState.new({ value: r.desc ?? "", placeholder: "what it does (optional)" });
+    const cmds = TextareaState.new({ value: (r.cmds ?? []).join("\n"), placeholder: "one command per line" });
+    // Grows with the content; a one-row box cut a task's steps to a slit.
+    cmds.set_auto_grow(2, 8);
+    for (const state of [name, desc, cmds]) state.on("change", (_e, cx) => { this.formError = null; cx.notify(); });
+    // Enter walks name → description → commands; in the commands Enter is a new line.
+    name.on("submit", () => desc.focus());
+    desc.on("submit", () => cmds.focus());
+    return { name, desc, cmds };
+  }
+
+  // The one-off dialog: a text field and a screenshot taken from the clipboard on
+  // paste. The picture is saved first, so its path goes into the message as text.
+  loadOneOff(cx) {
+    this.oneOffText = InputState.new({ placeholder: "Message for the chosen pane" });
+    this.oneOffText.on("change", (_e, cx) => { this.oneOffError = null; cx.notify(); });
+    this.oneOffText.on("submit", (_e, cx) => this.sendOneOff(cx));
+    // A picture pasted where no text was found: the clipboard's image/png.
+    this.oneOffText.on("paste_other", (_e, cx) => this.pasteImage(cx));
+    this.oneOffText.focus();
+    cx.notify();
+  }
+
+  // Saves the clipboard's image to this machine's temp folder and appends its path.
+  pasteImage(cx) {
+    if (this.oneOffBusy) return;
+    this.oneOffBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        const file = await saveClipboardImage();
+        if (!file) {
+          this.oneOffError = "No image on the clipboard";
+        } else {
+          this.oneOffImage = file;
+          const text = this.oneOffText.value();
+          this.oneOffText.set_value(`${text}${text && !/\s$/.test(text) ? " " : ""}${file}`);
+        }
+      } catch (e) {
+        this.oneOffError = String(e?.message ?? e);
+      }
+      this.oneOffBusy = false;
+      cx.notify();
+    });
+  }
+
+  sendOneOff(cx) {
+    const text = this.oneOffText.value().trim();
+    if (!text) return;
+    const { terminal, name } = this.oneOff;
+    this.enqueue(terminal, name, [text], this.oneOff.kind, text.slice(0, 40), cx);
+    closeOverlay(props().overlay);
+  }
+
+  close() {
+    this.oneOffText?.release();
+    this.oneOffText = null;
+    this.code?.release();
+    this.code = null;
+    for (const row of this.formRows) for (const state of [row.name, row.desc, row.cmds]) state.release();
+    this.formRows = [];
+  }
+
+  addRow(cx) {
+    const row = this.formRow();
+    this.formRows.push(row);
+    row.name.focus();
+    cx.notify();
+  }
+
+  dropRow(index, cx) {
+    const [row] = this.formRows.splice(index, 1);
+    for (const state of [row.name, row.desc, row.cmds]) state.release();
+    cx.notify();
+  }
+
+  saveEdit(cx) {
+    const rows = this.formRows
+      .map((r) => ({
+        name: r.name.value().trim(),
+        desc: r.desc.value().trim(),
+        cmds: r.cmds.value().split("\n").map((s) => s.trim()).filter(Boolean),
+      }))
+      // A row nobody filled in is not an error: it just goes.
+      .filter((r) => r.name || r.cmds.length);
+    const bad = rowError(rows);
+    if (bad) { this.formError = bad; cx.notify(); return; }
+    if (this.formForeign) { this.formError = "Written by hand: edit it in the File tab"; cx.notify(); return; }
+    if (this.edit.on) { this.formError = "The extra list is written on this machine only"; cx.notify(); return; }
+    this.formBusy = true;
+    cx.spawn(async (cx) => {
+      try {
+        // The text it read is the expected snapshot: a change under it rejects.
+        await writeTextFile(`${this.edit.dir}/${EXTRA}`, extraText(rows), this.formText ?? null);
+        closeOverlay(props().overlay);
+      } catch (e) {
+        this.formError = `Could not save: ${String(e?.message ?? e)}`;
+        this.formBusy = false;
+        cx.notify();
+      }
+    });
+  }
+
   flip(key, reading, cx) {
     // Every shown copy hears the command in turn; only the first flips, or they
     // would flip it back (they share one VM and run sequentially).
@@ -368,13 +618,18 @@ export default class RazdTasks extends View {
     setShared(HISTORY, [{ id: randomId(), at: Date.now(), task: task.name, where, what, tab }, ...this.history()].slice(0, HISTORY_MAX));
   }
 
+  // Every task the panel lists, in the order it shows them.
+  allTasks() {
+    return [...this.tasks, ...this.globalTasks, ...this.extraTasks];
+  }
+
   // A menu's choice, once: the popup writes it, the panel acts and clears it.
   takePick(cx) {
     const p = shared(PICK);
     if (!p?.id || p.id === this.tested) return;
     this.tested = p.id;
     setShared(PICK, null);
-    const task = findTask(this.tasks, this.globalTasks, p.file, p.name);
+    const task = findTask(this.allTasks(), p.file, p.name);
     if (task) this.runMode(task, p.mode, cx);
   }
 
@@ -560,9 +815,10 @@ export default class RazdTasks extends View {
   withDeps(task, seen = new Set()) {
     if (seen.has(task.name)) return [];
     seen.add(task.name);
-    const pools = task.src === this.global ? [this.globalTasks, this.tasks] : [this.tasks, this.globalTasks];
+    // A dependency resolves in the task's own file first, then in the other two.
+    const own = task.src === this.global ? this.globalTasks : task.src === this.extra ? this.extraTasks : this.tasks;
     const before = (task.deps ?? []).flatMap((name) => {
-      const dep = [...pools[0], ...pools[1]].find((t) => t.name === name);
+      const dep = [...own, ...this.allTasks()].find((t) => t.name === name);
       return dep ? this.withDeps(dep, seen) : [];
     });
     return [...before, ...(task.cmds.length ? task.cmds : [task.name]).map((cmd) => ({ cmd, src: task.src }))];
@@ -705,6 +961,8 @@ export default class RazdTasks extends View {
 
   render(cx) {
     if (this.menu) return this.renderMenu(cx);
+    if (this.oneOff) return this.renderOneOff(cx);
+    if (this.edit) return this.renderEdit(cx);
     if (this.isDialog) return this.renderAll(cx);
     const t = theme();
     const ctx = location();
@@ -740,7 +998,7 @@ export default class RazdTasks extends View {
     // All of a row's icons are dim until the row is hovered.
     const modeIcon = (task, mode, icon, label) =>
       h_flex()
-        .id(`task-${task.src === this.global ? "g-" : ""}${task.name}-${mode}`)
+        .id(`task-${this.tag(task)}${task.name}-${mode}`)
         .h(20)
         .w(20)
         .flex_none()
@@ -770,7 +1028,7 @@ export default class RazdTasks extends View {
 
     const stepRow = (task, step) =>
       h_flex()
-        .id(`task-${task.src === this.global ? "g-" : ""}${task.name}-step-${step.text}`)
+        .id(`task-${this.tag(task)}${task.name}-step-${step.text}`)
         .h(18)
         .pl(30)
         .pr(8)
@@ -786,7 +1044,7 @@ export default class RazdTasks extends View {
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(step.text));
 
     // A list's heading: a chevron that folds it, its name, how many, and the file.
-    const heading = (id, label, file, open, count, which) =>
+    const heading = (id, label, file, open, count, which, extra) =>
       h_flex()
         .id(id)
         .h(18)
@@ -797,22 +1055,42 @@ export default class RazdTasks extends View {
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .tooltip(open ? `Hide the ${label.toLowerCase()} tasks` : `Show the ${label.toLowerCase()} tasks`)
-        .on_click((_e, cx) => (which === "g" ? this.toggleGlobal(cx) : this.toggleLocal(cx)))
+        .on_click((_e, cx) => (which === "g" ? this.toggleGlobal(cx) : which === "x" ? this.toggleExtra(cx) : this.toggleLocal(cx)))
         .child(svg(`mods/razd-tasks/chevron-${open ? "down" : "right"}.svg`).size(9).text_color(t.dim))
         .child(div().flex_none().text_size(11).font_medium().text_color(open ? t.muted : t.dim).child(label))
         .child(div().flex_none().text_size(10).text_color(t.dim).child(`${count}`))
-        .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim).child(file.file));
+        .child(svg("mods/razd-tasks/file.svg").size(10).flex_none().text_color(t.dim))
+        .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim).child(file.file))
+        .when(extra, (el) =>
+          el.child(
+            div()
+              .id("extra-edit")
+              .flex_none()
+              .px(4)
+              .rounded(4)
+              .text_size(10)
+              .text_color(t.dim)
+              .cursor_pointer()
+              .hover((s) => s.text_color(t.foreground))
+              .tooltip("Edit the extra list")
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                this.openExtra(cx);
+              })
+              .child("edit"),
+          ),
+        );
 
-    // The same task name can sit in the project and the global file: rows key off both.
+    // The same task name can sit in each file: rows key off the source as well.
     const row = (task) => {
       const all = steps(task);
-      const key = `${task.src === this.global ? "global" : "project"}:${task.name}`;
+      const key = `${this.tag(task)}${task.name}`;
       const open = this.expanded.has(key);
       const many = all.length > 1;
       const first = div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim);
       return v_flex().flex_none().children([
         h_flex()
-          .id(`task-${task.src === this.global ? "g-" : ""}${task.name}`)
+          .id(`task-${this.tag(task)}${task.name}`)
           .h(28)
           .px(8)
           .gap(8)
@@ -839,7 +1117,7 @@ export default class RazdTasks extends View {
           .when(many, (el) =>
             el.child(
               div()
-                .id(`task-${task.src === this.global ? "g-" : ""}${task.name}-toggle`)
+                .id(`task-${this.tag(task)}${task.name}-toggle`)
                 .flex_none()
                 .text_color(t.dim)
                 .hover((s) => s.text_color(t.foreground))
@@ -881,10 +1159,11 @@ export default class RazdTasks extends View {
 
     const hint = (text) => div().p(2).text_size(11).text_color(t.dim).child(text);
 
-    // Files the File tab can show: the project's pair, and the global one.
+    // Files the File tab can show: the project's pair, the global one, the extra list.
     const files = [
       ...(p?.found ?? []).map((f) => ({ id: f.file, label: f.name, file: f.file })),
       ...(this.global && this.showGlobal ? [{ id: "global", label: "global", file: this.global.file }] : []),
+      ...(this.extra ? [{ id: "extra", label: "extra", file: this.extra.file }] : []),
     ];
     // The project's own file stays the default; "global" only after a click (or when
     // there is no project file at all).
@@ -907,7 +1186,7 @@ export default class RazdTasks extends View {
                 .on_click((_e, cx) => {
                   // A project chip also changes which task list we read.
                   this.filePick = f.id;
-                  if (f.id !== "global") this.pick = f.file;
+                  if (f.id !== "global" && f.id !== "extra") this.pick = f.file;
                   cx.spawn((cx) => this.reload(cx));
                 })
                 .child(f.label),
@@ -930,7 +1209,7 @@ export default class RazdTasks extends View {
               this.tab = id;
               cx.notify();
             })
-            .child(id === "tasks" ? `Tasks ${this.tasks.length}` : "File"),
+            .child(id === "tasks" ? `Tasks ${this.allTasks().length}` : "File"),
         ),
         this.iconButton("razd-refresh", "mods/razd-tasks/refresh.svg", "Reload", (_e, cx) => {
           cx.spawn((cx) => this.reload(cx));
@@ -941,6 +1220,20 @@ export default class RazdTasks extends View {
         div().flex_none().text_size(11).text_color(t.dim).child("Run in"),
         ...(candidates.length ? candidates.map(chip) : [hint("no shell or agent pane")]),
       ]),
+      // A message for this run only: its own dialog, nothing saved.
+      h_flex()
+        .id("razd-oneoff")
+        .h(18)
+        .mt(2)
+        .gap(5)
+        .items_center()
+        .rounded(4)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .tooltip("Send one message to the chosen pane; a screenshot pasted into it is saved first")
+        .on_click((_e, cx) => this.openOneOff(cx))
+        .child(svg("mods/razd-tasks/chat.svg").size(9).text_color(t.dim))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("One-off message")),
       // Tasks on top; the queue and then the run history below it.
       this.tab === "file"
         ? div()
@@ -957,23 +1250,279 @@ export default class RazdTasks extends View {
             .gap(1)
             .flex_col()
             .when(this.error, (el) => el.child(hint(this.error)))
-            .when(!p && !this.error && !this.global, (el) => el.child(hint(this.dir ? "No Razdfile.yml or Taskfile.yml here" : "Open a space to see its tasks")))
+            .when(!p && !this.error && !this.global && !this.extra, (el) => el.child(hint(this.dir ? "No Razdfile.yml or Taskfile.yml here" : "Open a space to see its tasks")))
             .when(p && !this.tasks.length && !this.error && this.showLocal, (el) => el.child(hint("No tasks")))
             // Both lists fold from their heading, which stays when hidden so its
             // chevron can bring the tasks back.
             .when(Boolean(p) && (Boolean(this.global) || !this.showLocal), (el) => el.child(heading("razd-local-head", "Local", p, this.showLocal, this.tasks.length, "l")))
             .when(this.showLocal, (el) => el.children(this.tasks.map(row)))
-            // The global file's tasks, under their own heading, minus name clashes.
+            // The global file's tasks, under their own heading.
             // The heading stays when hidden, so its chevron can bring them back.
             .when(Boolean(this.global), (el) =>
               el
                 .child(heading("razd-global-head", "Global", this.global, this.showGlobal, this.globalTasks.length, "g"))
                 .children(this.showGlobal ? this.globalTasks.map(row) : []),
+            )
+            // The folder's extra list, the one the panel edits; `+` when there is none yet.
+            .when(Boolean(this.dir), (el) =>
+              this.extra
+                ? el
+                    .child(heading("razd-extra-head", "Extra", this.extra, this.showExtra, this.extraTasks.length, "x", true))
+                    .children(this.showExtra ? this.extraTasks.map(row) : [])
+                : el.child(
+                    h_flex()
+                      .id("razd-extra-add")
+                      .h(18)
+                      .mt(6)
+                      .gap(5)
+                      .items_center()
+                      .rounded(4)
+                      .cursor_pointer()
+                      .hover((s) => s.bg(t.hover))
+                      .tooltip("Add an extra task list here")
+                      .on_click((_e, cx) => this.openExtra(cx))
+                      .child(svg("mods/razd-tasks/plus.svg").size(9).text_color(t.dim))
+                      .child(div().flex_none().text_size(11).text_color(t.dim).child("Extra")),
+                  ),
             ),
       this.renderQueue(t),
       this.renderHistory(t),
       this.note ? hint(this.note) : null,
     ].filter(Boolean));
+  }
+
+  // The one-off dialog: the message, the saved screenshot's path, and Send.
+  renderOneOff(cx) {
+    const t = theme();
+    const id = props().overlay;
+    const button = (key, text, primary, action) =>
+      h_flex()
+        .id(`oneoff-${key}`)
+        .h(28)
+        .px(12)
+        .items_center()
+        .rounded(7)
+        .border_1()
+        .border_color(primary ? t.solid : t.input)
+        .bg(primary ? t.solid : t.raised)
+        .text_color(primary ? t.solid_foreground : t.foreground)
+        .text_size(12)
+        .cursor_pointer()
+        .hover((s) => s.opacity(0.88))
+        .on_click(action)
+        .child(text);
+    return v_flex()
+      .id("razd-oneoff-form")
+      .size_full()
+      .min_h(0)
+      .p(14)
+      .gap(8)
+      .bg(t.popover)
+      .text_size(12.5)
+      .children([
+        h_flex()
+          .h(22)
+          .gap(6)
+          .items_center()
+          .child(div().flex_none().font_semibold().text_color(t.foreground).child("One-off message"))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(`to ${this.oneOff.name}`))
+          .child(div().flex_1())
+          .child(
+            div()
+              .id("oneoff-close")
+              .h(20)
+              .w(20)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(4)
+              .cursor_pointer()
+              .text_color(t.muted)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_click(() => closeOverlay(id))
+              .child(svg("mods/razd-tasks/close.svg").size(11)),
+          ),
+        Input.new(this.oneOffText)
+          .h(30)
+          .px(8)
+          .rounded(6)
+          .border_1()
+          .border_color(t.input)
+          .bg(t.background)
+          .text_size(12.5)
+          .text_color(t.foreground),
+        // Paste with the keyboard as usual; a picture in the clipboard becomes this.
+        h_flex()
+          .gap(6)
+          .items_center()
+          .child(
+            div()
+              .id("oneoff-image")
+              .h(24)
+              .px(8)
+              .rounded(6)
+              .border_1()
+              .border_color(t.input)
+              .bg(t.raised)
+              .text_color(t.foreground)
+              .text_size(11.5)
+              .cursor_pointer()
+              .hover((s) => s.opacity(0.88))
+              .on_click((_e, cx) => this.pasteImage(cx))
+              .child(this.oneOffBusy ? "Reading the clipboard…" : "Paste an image"),
+          )
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .text_size(11)
+              .text_color(t.dim)
+              .child(this.oneOffImage ?? "Ctrl+V a screenshot here, or use the button"),
+          ),
+        this.oneOffError ? div().text_size(11).text_color(t.destructive ?? t.muted).child(this.oneOffError) : null,
+        div().flex_1(),
+        h_flex()
+          .justify_end()
+          .gap(8)
+          .child(button("cancel", "Cancel", false, () => closeOverlay(id)))
+          .child(button("send", "Send", true, (_e, cx) => this.sendOneOff(cx))),
+      ].filter(Boolean));
+  }
+
+  // The extra list's form: one block per task (name, description, commands) and a save
+  // button. A row's fields are retained Input/Textarea states, so they live here.
+  renderEdit(cx) {
+    const t = theme();
+    const id = props().overlay;
+    const field = (state) =>
+      Input.new(state).h(28).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12).text_color(t.foreground);
+    const button = (key, text, primary, action) =>
+      h_flex()
+        .id(`edit-${key}`)
+        .h(28)
+        .px(12)
+        .items_center()
+        .rounded(7)
+        .border_1()
+        .border_color(primary ? t.solid : t.input)
+        .bg(primary ? t.solid : t.raised)
+        .text_color(primary ? t.solid_foreground : t.foreground)
+        .text_size(12)
+        .cursor_pointer()
+        .hover((s) => s.opacity(0.88))
+        .on_click(action)
+        .child(text);
+    return v_flex()
+      .id("razd-extra-form")
+      .size_full()
+      .min_h(0)
+      .p(14)
+      .gap(8)
+      .bg(t.popover)
+      .text_size(12.5)
+      .children([
+        h_flex()
+          .h(22)
+          .gap(6)
+          .items_center()
+          .child(div().flex_none().font_semibold().text_color(t.foreground).child("Extra tasks"))
+          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${this.edit.dir}/${EXTRA}`))
+          .child(
+            div()
+              .id("edit-close")
+              .h(20)
+              .w(20)
+              .flex_none()
+              .items_center()
+              .justify_center()
+              .rounded(4)
+              .cursor_pointer()
+              .text_color(t.muted)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_click(() => closeOverlay(id))
+              .child(svg("mods/razd-tasks/close.svg").size(11)),
+          ),
+        div()
+          .flex_1()
+          .min_h(0)
+          .overflow_y_scrollbar()
+          .gap(6)
+          .flex_col()
+          .when(this.formBusy, (el) => el.child(div().p(2).text_size(11).text_color(t.dim).child("Reading…")))
+          .when(this.formForeign, (el) => el.child(div().p(2).text_size(11).text_color(t.dim).child("This file was written by hand; edit it in the File tab")))
+          .when(!this.formBusy && !this.formForeign, (el) =>
+            el
+              .when(!this.formRows.length, (el2) => el2.child(div().p(2).text_size(11).text_color(t.dim).child("No extra tasks yet")))
+              .children(
+                this.formRows.map((r, i) =>
+                  v_flex()
+                    .id(`edit-row-${i}`)
+                    .gap(4)
+                    .p(8)
+                    .rounded(7)
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.border)
+                    .children([
+                      h_flex()
+                        .gap(6)
+                        .items_center()
+                        .child(field(r.name).flex_1())
+                        .child(
+                          div()
+                            .id(`edit-del-${i}`)
+                            .h(20)
+                            .w(20)
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(4)
+                            .cursor_pointer()
+                            .text_color(t.muted)
+                            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                            .tooltip("Remove this task")
+                            .on_click((_e, cx) => this.dropRow(i, cx))
+                            .child(svg("mods/razd-tasks/close.svg").size(11)),
+                        ),
+                      field(r.desc),
+                      Textarea.new(r.cmds)
+                        .w_full()
+                        .rounded(6)
+                        .border(1)
+                        .border_color(t.input)
+                        .bg(t.background)
+                        .p(6)
+                        .font_family(settings()?.font_family ?? "monospace")
+                        .text_size(settings()?.font_size ? Math.min(12, settings().font_size) : 12)
+                        .text_color(t.foreground)
+                        .tooltip("One command per line; blank lines are dropped when saving"),
+                    ]),
+                ),
+              )
+              .child(
+                h_flex()
+                  .id("edit-add")
+                  .h(24)
+                  .gap(5)
+                  .items_center()
+                  .rounded(5)
+                  .cursor_pointer()
+                  .hover((s) => s.bg(t.hover))
+                  .on_click((_e, cx) => this.addRow(cx))
+                  .child(svg("mods/razd-tasks/plus.svg").size(11).text_color(t.muted))
+                  .child(div().text_size(11).text_color(t.muted).child("Add a task")),
+              ),
+          ),
+        this.formError ? div().text_size(11).text_color(t.destructive ?? t.muted).child(this.formError) : null,
+        h_flex()
+          .justify_end()
+          .gap(8)
+          .child(button("cancel", "Cancel", false, () => closeOverlay(id)))
+          .child(button("save", "Save", true, (_e, cx) => this.saveEdit(cx))),
+      ].filter(Boolean));
   }
 
   // The right-click face: the row's actions with their icons and words, so they can
@@ -1161,7 +1710,7 @@ export default class RazdTasks extends View {
             .tooltip(`${entry.what}\n${new Date(entry.at).toLocaleTimeString()} → ${entry.where}`)
             .on_click((_e, cx) => {
               if (!p) return;
-              const task = [...this.tasks, ...this.globalTasks].find((x) => x.name === entry.task);
+              const task = this.allTasks().find((x) => x.name === entry.task);
               if (task) this.launch(task, this.isShell(this.targetPane(location())) ? "cmd" : "auto", cx);
             })
             .child(div().flex_none().text_size(11).text_color(t.dim).child(timeAgo(entry.at)))

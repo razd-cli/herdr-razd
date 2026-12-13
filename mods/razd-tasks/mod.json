@@ -22,6 +22,16 @@
       "title": "Razd tasks: show or hide the project's tasks",
       "command": "razd-tasks.local",
       "words": "local project razd hide"
+    },
+    {
+      "title": "Razd tasks: edit the extra list",
+      "command": "razd-tasks.extra",
+      "words": "extra taskfile tasks list add"
+    },
+    {
+      "title": "Razd tasks: one-off message",
+      "command": "razd-tasks.oneoff",
+      "words": "one-off message send screenshot paste image"
     }
   ]
 }
