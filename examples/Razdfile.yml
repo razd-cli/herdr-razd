@@ -1,0 +1,12 @@
+# Template for the global taskfile: copy to ~/.razd/Razdfile.yml
+# (razd runs it with -d ~/.razd, so tasks run in that folder).
+version: "1"
+tasks:
+  hello:
+    desc: Say hello from the global file
+    cmd: echo "global hello"
+  where:
+    desc: Which folder the global file runs in
+    cmds:
+      - pwd
+      - echo "from ~/.razd"

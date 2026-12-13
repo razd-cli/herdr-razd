@@ -32,7 +32,11 @@ The layout entry (`layouts/space-lists.json`) adds the panel on the right and a
   `-d` set to that file's folder, so a global task runs in `~/.razd`.
   The file is watched like the project's; creating or removing it updates the
   list within 3 s. On another machine the file comes from that machine's
-  `$HOME`.
+  `$HOME`. Start from `examples/Razdfile.yml`:
+
+  ```sh
+  mkdir -p ~/.razd && cp examples/Razdfile.yml ~/.razd/Razdfile.yml
+  ```
 - Click the `Global` heading (or **Razd tasks: show or hide global tasks** in the
   palette) to fold the global tasks away: the heading stays with its count, the
   `global` file chip goes with them. The choice is `shared("razd-tasks.global")`,
