@@ -30,9 +30,10 @@ Each row has icons on the right:
 | Icon | What it does |
 | --- | --- |
 | split down / split right | opens a new pane that way and runs the task there |
-| 💬 chat (agents only) | sends the task to the agent as a message: `echo hi` → `hi`, anything else as its text |
-| ▶ cmd | sends the command line, escaped for the agent (`!razd … hello`) |
-| ⏱ queue | agents: queues the chat message, sent once the agent is idle or done. shells: queues the command, run once the shell is free |
+| 💬 message (agents only) | sends the task to the agent now as a message: `echo hi` → `hi`, anything else as its text |
+| 💬⏱ message, later (agents only) | queues that message; sent once the agent is idle or done |
+| ⏱ command, later | queues the command line; runs once the pane is free |
+| ▶ command | runs the command line now: in the shell, or `!razd … hello` to the agent |
 
 The `Run in` chips pick the target: the shells and agents of the tab being shown,
 with the status dot of an agent. Clicking the row itself runs the task in

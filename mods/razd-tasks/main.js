@@ -2,7 +2,7 @@
 // run in a shell pane of the active space.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, focused, exec, hc, readTextFile, theme, checking, run, props, window, shared, setShared } from "herdr";
+import { spaces, panes, terminals, focused, exec, hc, readTextFile, theme, checking, run, props, window, shared, setShared } from "herdr";
 
 const FILES = ["Razdfile.yml", "Razdfile.yaml", "Taskfile.yml", "Taskfile.yaml"];
 const DEPTH = 5;
@@ -77,6 +77,9 @@ async function listTasks(p, on) {
 // Work waiting for a busy terminal: {terminal, name, text, kind} with kind "cmd" or "chat".
 const QUEUE = "razd-tasks.queue";
 const ready = (status) => status === "idle" || status === "done";
+const COOLS = "razd-tasks.cooldown";
+// Shared state comes back as copies, so a queue item is tracked by its id.
+const randomId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
 // A shell is free when the process in front of it is the shell itself; while a
 // task runs, the foreground process is that task.
@@ -91,6 +94,16 @@ async function shellFree(terminal) {
   }
 }
 
+// `program` follows the foreground process, so a shell running a task reads as
+// `program: "sleep"`, not a shell. The terminal's own argv stays the shell.
+const SHELLS = new Set(["bash", "zsh", "sh", "fish", "nu", "dash", "ksh", "tcsh", "elvish"]);
+// The shell a terminal runs, or null: an agent runs under a shell too, so it is not one.
+const shellOf = (terminal) => {
+  const t = terminals().find((x) => x.address === terminal);
+  const name = String(t?.argv?.[0] ?? "").split("/").pop();
+  return SHELLS.has(name) ? name : null;
+};
+
 const commandLine = (p, name) =>
   p.tool === "razd"
     ? `razd -d ${quote(p.dir)} --razdfile ${quote(p.file)} ${name}`
@@ -98,6 +111,7 @@ const commandLine = (p, name) =>
 
 export default class RazdTasks extends View {
   init(_props, cx) {
+    this.isBar = Boolean(props()?.bar);
     this.dir = null;
     this.on = null;
     this.project = null;
@@ -106,6 +120,7 @@ export default class RazdTasks extends View {
     this.note = null;
     this.target = null;
     this.pick = null;
+    this.draining = false;
     this.hovered = null;
     this.watched = null;
     this.watchGen = 0;
@@ -168,7 +183,7 @@ export default class RazdTasks extends View {
   }
 
   enqueue(terminal, name, text, kind, cx) {
-    setShared(QUEUE, [...this.queue(), { terminal, name, text, kind }]);
+    setShared(QUEUE, [...this.queue(), { id: randomId(), terminal, name, text, kind }]);
     this.note = `Queued for ${name}`;
     cx.notify();
   }
@@ -181,40 +196,41 @@ export default class RazdTasks extends View {
   // Send what waits for a free terminal: an agent that is idle or done, or a shell
   // whose foreground process is the shell itself. One item per terminal per tick.
   drain(cx) {
+    // The bar is a second instance of this mod on the same queue: only the panel sends.
+    if (this.isBar) return;
     const q = this.queue();
-    if (!q.length) return;
-    const live = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
-    const busy = new Set();
-    const left = [];
-    this.cooldown ??= new Map();
-    for (const item of q) {
-      const pane = live.get(item.terminal);
-      if (!pane) continue; // the terminal is gone: drop it
-      // A send takes a moment to turn the agent "working": don't send the next one early.
-      const cool = (this.cooldown.get(item.terminal) ?? 0) > Date.now();
-      if (cool || busy.has(item.terminal)) {
-        busy.add(item.terminal);
-        left.push(item);
-        continue;
-      }
-      busy.add(item.terminal);
-      cx.spawn(async (cx) => {
-        const free = pane.app ? ready(pane.status) : await shellFree(item.terminal);
-        if (!free) {
-          setShared(QUEUE, [...this.queue(), item]);
-          return;
-        }
-        this.cooldown.set(item.terminal, Date.now() + 5000);
-        try {
-          await hc(["send", "--force", item.terminal, item.text]);
-          this.note = `Sent to ${item.name}`;
-        } catch (e) {
-          this.note = String(e?.message ?? e);
+    if (!q.length || this.draining) return;
+    this.draining = true;
+    cx.spawn(async (cx) => {
+      try {
+        const live = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
+        // The panel and the bar are separate instances sharing one queue, so an item is
+        // taken out of the queue before it is sent: the other instance then never sees it.
+        const taken = new Set();
+        const cools = shared(COOLS) ?? {};
+        for (const item of q) {
+          const pane = live.get(item.terminal);
+          if (!pane || taken.has(item.terminal)) continue; // gone, or handled in this pass
+          // A send takes a moment to make a terminal busy: don't send the next one early.
+          if ((cools[item.terminal] ?? 0) > Date.now()) continue;
+          if (!(pane.app ? ready(pane.status) : await shellFree(item.terminal))) continue;
+          taken.add(item.terminal);
+          cools[item.terminal] = Date.now() + 5000;
+          setShared(COOLS, { ...cools });
+          setShared(QUEUE, this.queue().filter((x) => x.id !== item.id));
+          try {
+            await hc(["send", "--force", item.terminal, item.text]);
+            this.note = `Sent to ${item.name}`;
+          } catch (e) {
+            this.note = String(e?.message ?? e);
+            setShared(QUEUE, [...this.queue(), item]);
+          }
         }
         cx.notify();
-      });
-    }
-    if (left.length !== q.length) setShared(QUEUE, left);
+      } finally {
+        this.draining = false;
+      }
+    });
   }
 
   // Forget the running poll and read everything again.
@@ -257,14 +273,24 @@ export default class RazdTasks extends View {
   // tab a person is looking at, so a run stays where it can be seen.
   targets() {
     const tab = focused()?.tab ?? spaces().find((s) => s.active)?.tabs.find((t) => t.active)?.id;
-    return panes().filter((p) => p.terminal && p.tab === tab && (p.program?.shell || p.app));
+    return panes().filter((p) => p.terminal && p.tab === tab && (this.isShell(p) || p.app));
+  }
+
+  isShell(pane) {
+    return pane ? !pane.app && Boolean(pane.program?.shell || shellOf(pane.terminal)) : false;
+  }
+
+  // A shell busy with a task reports that task as its program; name the shell instead.
+  paneLabel(pane) {
+    if (!pane) return "shell";
+    return this.isShell(pane) ? shellOf(pane.terminal) ?? "shell" : pane.name || pane.program?.name || "agent";
   }
 
   targetPane(ctx) {
     const list = this.targets();
     return list.find((p) => p.pane === this.target)
       ?? list.find((p) => p.pane === ctx.f?.pane)
-      ?? list.find((p) => p.program?.shell)
+      ?? list.find((p) => this.isShell(p))
       ?? list[0]
       ?? null;
   }
@@ -302,7 +328,7 @@ export default class RazdTasks extends View {
       return;
     }
     this.target = target.pane;
-    const line = target.program?.shell ? commandLine(p, task.name) : this.agentLine(p, task, mode);
+    const line = this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, mode);
     this.focusPane(target);
     cx.spawn(async (cx) => {
       try {
@@ -433,7 +459,7 @@ export default class RazdTasks extends View {
               .child(`Run ${defaultTask.name}`)
           : div().px(6).text_size(11).text_color(t.dim).child(p ? "No default task" : "No Razdfile here"),
         div().flex_1(),
-        target ? div().text_size(11).text_color(t.dim).child(`→ ${target.name || target.program?.name || "shell"}`) : null,
+        target ? div().text_size(11).text_color(t.dim).child(`→ ${this.paneLabel(target)}`) : null,
         this.note ? div().text_size(11).text_color(t.dim).child(this.note) : null,
       ].filter(Boolean));
   }
@@ -464,11 +490,11 @@ export default class RazdTasks extends View {
           cx.notify();
         })
         .when(pane.status, (el) => el.child(div().flex_none().mr(5).size(6).rounded(3).bg(t[pane.status])))
-        .child(this.programIcon(pane.program, 12))
-        .child(div().ml(5).truncate().child(`${i + 1}: ${pane.name || pane.program?.name || "terminal"}`));
+        .child(this.programIcon(this.isShell(pane) ? null : pane.program, 12))
+        .child(div().ml(5).truncate().child(`${i + 1}: ${this.paneLabel(pane)}`));
     };
 
-    const runIcon = () => this.programIcon(target?.program, 13);
+    const runIcon = () => this.programIcon(this.isShell(target) ? null : target?.program, 13);
 
     // One icon per way to run: beside (down), right, or into the chosen pane.
     // All of a row's icons are dim until the row is hovered.
@@ -488,8 +514,11 @@ export default class RazdTasks extends View {
         .tooltip(label)
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          if (mode === "queue" && target) this.enqueue(target.terminal, target.program?.name ?? "agent", text(), kind, cx);
-          else this.launch(p, task, mode, cx);
+          if (mode === "queue" || mode === "queue-chat") {
+            if (target) this.enqueue(target.terminal, this.paneLabel(target), text(), kind, cx);
+            return;
+          }
+          this.launch(p, task, mode, cx);
         })
         .child(svg(icon).size(13));
 
@@ -508,21 +537,22 @@ export default class RazdTasks extends View {
           cx.notify();
         })
         .on_click((_e, cx) => this.launch(p, task, "pane", cx))
-        .tooltip(!target ? "" : target.program?.shell ? commandLine(p, task.name) : this.agentLine(p, task, "auto"))
+        .tooltip(!target ? "" : this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, "auto"))
         .child(runIcon())
         .child(div().flex_none().font_semibold().text_color(t.foreground).child(task.name))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(task.desc || task.cmds.join(" && ")))
         .child(modeIcon(task, "down", "mods/pane/split-down.svg", "Run in a new pane below"))
         .child(modeIcon(task, "right", "mods/pane/split-right.svg", "Run in a new pane to the right"))
-        .when(!target?.program?.shell, (el) =>
-          el
-            .child(modeIcon(task, "chat", "mods/razd-tasks/chat.svg", "Send to the agent as a message"))
-            .child(modeIcon(task, "queue", "mods/razd-tasks/queue.svg", "Queue: send when the agent finishes", () => this.agentLine(p, task, "chat"), "chat")),
+        .when(!this.isShell(target), (el) =>
+          el.child(modeIcon(task, "chat", "mods/razd-tasks/chat.svg", "Send the message now")),
         )
-        .when(target?.program?.shell, (el) =>
-          el.child(modeIcon(task, "queue", "mods/razd-tasks/queue.svg", "Queue: run when the shell is free", () => commandLine(p, task.name), "cmd")),
+        .when(!this.isShell(target), (el) =>
+          el.child(
+            modeIcon(task, "queue-chat", "mods/razd-tasks/queue-chat.svg", "Queue the message: sent when the agent is free", () => this.agentLine(p, task, "chat"), "chat"),
+          ),
         )
-        .child(modeIcon(task, "cmd", "mods/razd-tasks/play.svg", target?.program?.shell ? "Run the task in the chosen pane" : "Send as a shell command"));
+        .child(modeIcon(task, "queue", "mods/razd-tasks/queue.svg", "Queue the command: runs when the pane is free", () => (this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, "cmd")), "cmd"))
+        .child(modeIcon(task, "cmd", "mods/razd-tasks/play.svg", this.isShell(target) ? "Run the command now" : "Send the command now"));
 
     const hint = (text) => div().p(2).text_size(11).text_color(t.dim).child(text);
 
