@@ -1,1 +1,12 @@
-{ "place": "right", "size": 300, "title": "Razd tasks" }
+{
+  "place": "right",
+  "size": 300,
+  "title": "Razd tasks",
+  "palette": [
+    {
+      "title": "Razd tasks: open the panel",
+      "command": "razd-tasks.toggle",
+      "words": "razd tasks taskfile run"
+    }
+  ]
+}

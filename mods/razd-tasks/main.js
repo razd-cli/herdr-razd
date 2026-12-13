@@ -2,7 +2,7 @@
 // run in a shell pane of the active space.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, terminals, focused, exec, hc, readTextFile, theme, checking, run, props, window, shared, setShared, settings, openOverlay } from "herdr";
+import { spaces, panes, terminals, focused, exec, hc, readTextFile, theme, checking, run, props, window, shared, setShared, settings, layout, nextCommand, openOverlay } from "herdr";
 
 const FILES = ["Razdfile.yml", "Razdfile.yaml", "Taskfile.yml", "Taskfile.yaml"];
 const DEPTH = 5;
@@ -115,6 +115,41 @@ const shellOf = (terminal) => {
   return SHELLS.has(name) ? name : null;
 };
 
+// The layout node holding a panel stack, or null in a layout without one.
+function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+// The layout's bar copy of this mod, when a layout has one: it is always shown, so it
+// is the copy that listens for `razd-tasks.toggle`.
+function hasBar(node) {
+  if (node?.content?.mod === "razd-tasks" && node.content.props?.bar) return true;
+  return (node?.children ?? []).some(hasBar);
+}
+
+// Panel button in the tab row, palette entry, or a key: show our stack child in the
+// layout's panel when it has one (the shipped Files/Changes spot), else a pane beside.
+function togglePanel() {
+  const body = findNode(layout(), "panel-body");
+  const panel = findNode(layout(), "panel");
+  const mine = body?.children?.find((c) => c.content?.mod === "razd-tasks");
+  if (mine && panel) {
+    const on = !panel.hidden && body.active === mine.id;
+    if (on) run("layout.hide", { id: panel.id });
+    else {
+      run("layout.select", { stack: body.id, child: mine.id });
+      run("layout.show", { id: panel.id });
+    }
+    return;
+  }
+  run("pane.split", { direction: "right", mod: "razd-tasks" });
+}
+
 const commandLine = (p, name) =>
   p.tool === "razd"
     ? `razd -d ${quote(p.dir)} --razdfile ${quote(p.file)} ${name}`
@@ -136,6 +171,7 @@ export default class RazdTasks extends View {
     this.fileError = null;
     this.draining = false;
     this.hovered = null;
+    this.expanded = new Set();
     this.watched = null;
     this.watchGen = 0;
     this.reloading = false;
@@ -144,6 +180,12 @@ export default class RazdTasks extends View {
     cx.timer.every(2000, (cx) => this.drain(cx));
     this.sync(cx);
     this.drain(cx);
+    // `razd-tasks.toggle` from mod.json's palette entry or keys.json: one copy answers —
+    // the layout's always-shown bar when it has one, otherwise the panel.
+    if (checking() || this.isBar !== hasBar(layout())) return;
+    cx.spawn(async () => {
+      for (;;) if ((await nextCommand()) === "toggle") togglePanel();
+    });
   }
 
   // Reload when the pane's folder or space machine changes; the timer also re-arms a lost watch.
@@ -236,9 +278,10 @@ export default class RazdTasks extends View {
     return Array.isArray(h) ? h : [];
   }
 
-  // Newest first, capped: what was run and where.
-  log(task, where, what) {
-    setShared(HISTORY, [{ id: randomId(), at: Date.now(), task: task.name, where, what }, ...this.history()].slice(0, HISTORY_MAX));
+  // Newest first, capped: what was run and where, in the tab it ran in (the queue
+  // reaches panes of other tabs too, and the history is shown per tab).
+  log(task, where, what, tab = this.shownTab()) {
+    setShared(HISTORY, [{ id: randomId(), at: Date.now(), task: task.name, where, what, tab }, ...this.history()].slice(0, HISTORY_MAX));
   }
 
   // One queue entry per line, so a task with several commands runs them one at a time.
@@ -286,7 +329,7 @@ export default class RazdTasks extends View {
             // --force would answer an agent's dialog; a shell has none to answer.
             await hc(["send", ...(pane.app ? [] : ["--force"]), item.terminal, item.text]);
             this.note = `Sent to ${item.name}`;
-            this.log({ name: item.task ?? item.text.slice(0, 40) }, item.name, item.text);
+            this.log({ name: item.task ?? item.text.slice(0, 40) }, item.name, item.text, pane.tab);
           } catch (e) {
             this.note = String(e?.message ?? e);
             setShared(QUEUE, [...this.queue(), item]);
@@ -335,10 +378,15 @@ export default class RazdTasks extends View {
     });
   }
 
+  // The tab the panel works in: the one a person is looking at.
+  shownTab() {
+    return focused()?.tab ?? spaces().find((s) => s.active)?.tabs.find((t) => t.active)?.id;
+  }
+
   // Panes that take typing: shells and agents (an agent reports `app`), in the
   // tab a person is looking at, so a run stays where it can be seen.
   targets() {
-    const tab = focused()?.tab ?? spaces().find((s) => s.active)?.tabs.find((t) => t.active)?.id;
+    const tab = this.shownTab();
     return panes().filter((p) => p.terminal && p.tab === tab && (this.isShell(p) || p.app));
   }
 
@@ -437,7 +485,7 @@ export default class RazdTasks extends View {
             this.note = String(r.stderr || r.stdout || `exit ${r.code}`).trim();
             break;
           }
-          this.log(task, this.paneLabel(target), line);
+          this.log(task, this.paneLabel(target), line, target.tab);
         }
         if (!this.note) {
           this.note = lines.length > 1
@@ -483,7 +531,7 @@ export default class RazdTasks extends View {
       try {
         await hc(["send", "--force", pane.terminal, commandLine(p, task.name)]);
         this.note = `${task.name} → ${direction === "down" ? "below" : "right"}`;
-        this.log(task, direction === "down" ? "new pane below" : "new pane right", commandLine(p, task.name));
+        this.log(task, direction === "down" ? "new pane below" : "new pane right", commandLine(p, task.name), pane.tab);
       } catch (e) {
         this.note = String(e?.message ?? e);
       }
@@ -634,25 +682,80 @@ export default class RazdTasks extends View {
         })
         .child(svg(icon).size(13));
 
-    const row = (task) =>
+    // A task with several steps expands into them, one line each; deps and cmds
+    // nest one level under the task, so a longer taskfile stays scannable.
+    const steps = (task) => {
+      const out = [];
+      for (const dep of task.deps ?? []) out.push({ text: dep, dep: true });
+      for (const cmd of task.cmds) out.push({ text: cmd, dep: false });
+      return out;
+    };
+
+    const stepRow = (task, step) =>
       h_flex()
-        .id(`task-${task.name}`)
-        .h(28)
-        .px(8)
-        .gap(8)
+        .id(`task-${task.name}-step-${step.text}`)
+        .h(18)
+        .pl(30)
+        .pr(8)
+        .gap(6)
         .items_center()
-        .rounded(6)
-        .cursor_pointer()
-        .hover((s) => s.bg(t.hover))
-        .on_hover((hovered, cx) => {
-          this.hovered = hovered ? task.name : null;
-          cx.notify();
-        })
-        .on_click((_e, cx) => this.launch(p, task, "pane", cx))
-        .tooltip(!target ? "" : this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, "auto"))
-        .child(runIcon())
-        .child(div().flex_none().font_semibold().text_color(t.foreground).child(task.name))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(task.cmds.join(" && ") || task.desc))
+        .child(
+          div()
+            .flex_none()
+            .text_size(10)
+            .text_color(step.dep ? t.ansi4 : t.dim)
+            .child(step.dep ? "dep" : "›"),
+        )
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(step.text));
+
+    const row = (task) => {
+      const all = steps(task);
+      const open = this.expanded.has(task.name);
+      const many = all.length > 1;
+      const first = div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim);
+      return v_flex().flex_none().children([
+        h_flex()
+          .id(`task-${task.name}`)
+          .h(28)
+          .px(8)
+          .gap(8)
+          .items_center()
+          .rounded(6)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_hover((hovered, cx) => {
+            this.hovered = hovered ? task.name : null;
+            cx.notify();
+          })
+          .on_click((_e, cx) => this.launch(p, task, "pane", cx))
+          .tooltip(!target ? "" : this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, "auto"))
+          .when(many, (el) =>
+            el.child(
+              div()
+                .id(`task-${task.name}-toggle`)
+                .flex_none()
+                .text_color(t.dim)
+                .hover((s) => s.text_color(t.foreground))
+                .on_click((_e, cx) => {
+                  cx.stop_propagation();
+                  if (open) this.expanded.delete(task.name);
+                  else this.expanded.add(task.name);
+                  cx.notify();
+                })
+                .child(svg(`mods/razd-tasks/chevron-${open ? "down" : "right"}.svg`).size(10)),
+            ),
+          )
+          .child(runIcon())
+          .child(div().flex_none().font_semibold().text_color(t.foreground).child(task.name))
+          .child(
+            first.child(
+              many && !open
+                ? `${all.length} steps · ${all[0].text}`
+                : many
+                  ? `${all.length} steps`
+                  : task.cmds.join(" && ") || task.desc,
+            ),
+          )
         .child(modeIcon(task, "down", "mods/pane/split-down.svg", "Run in a new pane below"))
         .child(modeIcon(task, "right", "mods/pane/split-right.svg", "Run in a new pane to the right"))
         .child(modeIcon(task, "queue", "mods/razd-tasks/queue.svg", "Queue the command: runs when the pane is free", () => (this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, "cmd")), "cmd"))
@@ -664,7 +767,10 @@ export default class RazdTasks extends View {
               modeIcon(task, "queue-chat", "mods/razd-tasks/queue-chat.svg", "Queue the message: sent when the agent is free", () => this.agentLines(task), "chat"),
             )
             .child(modeIcon(task, "chat", "mods/razd-tasks/chat.svg", "Send the message now")),
-        );
+        ),
+        ...(open ? all.map((step) => stepRow(task, step)) : []),
+      ]);
+    };
 
     const hint = (text) => div().p(2).text_size(11).text_color(t.dim).child(text);
 
@@ -740,9 +846,10 @@ export default class RazdTasks extends View {
     ].filter(Boolean));
   }
 
-  // What was run, newest first; a click runs it again.
+  // What was run in this tab, newest first; a click runs it again.
   renderHistory(t) {
-    const history = this.history();
+    const tab = this.shownTab();
+    const history = this.history().filter((e) => e.tab === tab);
     if (!history.length) return null;
     const p = this.project;
     return v_flex()
@@ -813,7 +920,7 @@ export default class RazdTasks extends View {
     const queue = this.queue();
     if (!queue.length) return null;
     const live = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
-    const tab = spaces().find((s) => s.active)?.tabs.find((x) => x.active)?.id;
+    const tab = this.shownTab();
     const shown = queue.map((item, i) => ({ item, i })).filter(({ item }) => live.get(item.terminal)?.tab === tab);
     const hidden = queue.filter((item) => live.has(item.terminal) && live.get(item.terminal).tab !== tab).length;
     if (!shown.length && !hidden) return null;

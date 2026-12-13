@@ -24,6 +24,33 @@ The layout entry (`layouts/space-lists.json`) adds the panel on the right and a
   the window is visible), or immediately on `⟳`.
 - The `Tasks N` / `File` chips at the top right switch the body: the task list,
   or the taskfile itself in a read-only editor (line numbers, YAML colors).
+- A task with more than one step (its `deps` plus its `cmds`) gets a chevron: it
+  opens into one 18 px line per step, `dep` marked in the theme's blue. Closed,
+  the row reads `N steps · <first step>`.
+
+## The tab-row button
+
+`razd-tasks` is a panel of the tab row beside **Files** and **Changes**: the
+layout's `panel-body` stack holds it as `{"id":"razd","type":"block","content":
+{"mod":"razd-tasks"}}`, and the tab row draws a button for every stack child it
+finds there (its own list of known ids: `razd`, `files`, `changes`), so the
+button needs no extra setting.
+
+That button lives in a copy of the shipped `sheet-tabs` mod
+(`mods/sheet-tabs-razd`, made with `mod.clone`), because Herdr replaces shipped
+mods on every start; the layout's `tabs` block points at the copy. Without it,
+`razd-tasks.toggle` (the palette entry below) still opens the panel.
+
+`mod.json` registers **Razd tasks: open the panel** (`razd-tasks.toggle`) in the
+command palette, which also works from `keys.json`:
+
+```json
+{ "global": { "ctrl-shift-r": "razd-tasks.toggle" } }
+```
+
+`toggle` shows the panel in the layout's stack when there is one, and splits a
+pane on the right when there is not. Only one copy of the mod listens: the bar
+copy when the layout has a bar, else the panel.
 
 ## Running a task
 
@@ -70,10 +97,13 @@ The panel lists only messages for the shown tab, one block per agent (status dot
 name, count) with its messages under it; messages queued for other tabs are
 summed in `N more in other tabs` and still get delivered.
 
-Below the tasks: the queue, then the run history — the newest six, with what ran,
-where and how long ago. Clicking a history row runs that task again; `all` opens
+Below the tasks: the queue, then the run history of **the tab you are looking
+at** — the newest six, with what ran, where and how long ago. An entry is filed
+under the tab its pane is in, so a queue send to another tab stays there.
+Clicking a history row runs that task again; `all` opens
 `mods/razd-tasks-history` in a dialog with the whole list (last 60); `clear`
-empties it. History lives in `shared("razd-tasks.history")`.
+empties it. History lives in `shared("razd-tasks.history")`, one entry per run:
+`{id, at, task, where, what, tab}`.
 
 A shell is free when the process in front of it is the shell itself
 (`hc get <t>`: `foreground.pid === pid`); while a task runs there, the foreground
