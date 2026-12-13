@@ -333,17 +333,13 @@ export default class RazdTasks extends View {
     return echo ? echo[1].replace(/^(["'])(.*)\1$/, "$2") : null;
   }
 
-  // A task's commands as separate lines. When every step is an echo the task is just
-  // things to say: each becomes its text. Otherwise it is a script, so every step runs
-  // as `!command` — an echo in the middle of a script is a command, not a message.
+  // A task's commands as separate lines. An echo step becomes just its text — a
+  // message; any other step keeps its `!` so the agent runs it.
   agentLines(task) {
     const steps = task.cmds.length ? task.cmds : [task.name];
-    const talk = this.echoOnly(task);
     return steps.map((cmd) => {
-      if (talk) {
-        const echo = /^\s*echo\s+(?:(?:-e|-n)\s+)?(.*)$/.exec(cmd);
-        if (echo) return echo[1].replace(/^(["'])(.*)\1$/, "$2");
-      }
+      const echo = /^\s*echo\s+(?:(?:-e|-n)\s+)?(.*)$/.exec(cmd);
+      if (echo) return echo[1].replace(/^(["'])(.*)\1$/, "$2");
       return /^!/.test(cmd) ? cmd : `!${cmd}`;
     });
   }
