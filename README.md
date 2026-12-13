@@ -44,8 +44,11 @@ whichever way suits the target.
 
 ## Message queue
 
-A task with several `cmds` is queued as one entry per command, so an agent gets
-them one at a time instead of a single joined line.
+A task with several `cmds` is one task, not one shell line: each command goes to
+an agent as its own message (queued one entry per command, or sent in order with
+1.5 s between them). A task whose commands are all `echo` is treated that way
+even when you click the row; a task with real commands still goes as
+`!razd … <task>` so it runs in one go.
 
 Waiting work lives in `shared("razd-tasks.queue")`, one entry per item
 (`{terminal, name, text, kind}`; `kind` is `chat` or `cmd`). A 2 s timer sends the

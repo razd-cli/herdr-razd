@@ -8,5 +8,6 @@ tasks:
     desc: Greets in a few steps
     cmds:
       - echo "razd says hi"
+      - sleep 2
       - echo "second command"
       - echo "third command"

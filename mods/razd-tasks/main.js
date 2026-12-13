@@ -342,12 +342,17 @@ export default class RazdTasks extends View {
     });
   }
 
-  // What an agent gets: "chat" a plain message, "cmd" a shell escape, else the echo
-  // text when there is one and a shell escape otherwise.
+  // Every command is an echo, so the task is just things to say.
+  echoOnly(task) {
+    return task.cmds.length > 0 && task.cmds.every((cmd) => /^\s*echo\s+/.test(cmd));
+  }
+
+  // What an agent gets: "chat" the task's commands as messages, "cmd" a shell escape,
+  // else the messages for an echo task and a shell escape otherwise.
   agentLine(p, task, mode) {
-    if (mode === "chat") return this.echoText(task) ?? (task.cmds.join(" && ") || task.name);
     if (mode === "cmd") return `!${commandLine(p, task.name)}`;
-    return this.echoText(task) ?? `!${commandLine(p, task.name)}`;
+    if (mode === "chat" || this.echoOnly(task)) return this.agentLines(task).join("\n");
+    return `!${commandLine(p, task.name)}`;
   }
 
   // mode: "right" | "down" opens a new shell pane there and runs the task in it;
@@ -362,13 +367,30 @@ export default class RazdTasks extends View {
       return;
     }
     this.target = target.pane;
-    const line = this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, mode);
+    // A message task with several commands goes as one message per command, in order.
+    const lines = this.isShell(target)
+      ? [commandLine(p, task.name)]
+      : mode === "chat" || (mode === "auto" && this.echoOnly(task))
+        ? this.agentLines(task)
+        : [this.agentLine(p, task, mode)];
     this.focusPane(target);
     cx.spawn(async (cx) => {
       try {
-        const r = await hc(["send", "--force", target.terminal, line]);
-        this.note = r?.code ? String(r.stderr || r.stdout || `exit ${r.code}`).trim() : `Sent ${task.name} to ${target.program?.name ?? "shell"}`;
-        if (!r?.code) this.log(task, this.paneLabel(target), line);
+        for (const [i, line] of lines.entries()) {
+          const r = await hc(["send", "--force", target.terminal, line]);
+          if (r?.code) {
+            this.note = String(r.stderr || r.stdout || `exit ${r.code}`).trim();
+            break;
+          }
+          this.log(task, this.paneLabel(target), line);
+          // The agent needs a turn between messages, or they all land in one.
+          if (i + 1 < lines.length) await cx.sleep(1500);
+        }
+        if (!this.note) {
+          this.note = lines.length > 1
+            ? `Sent ${task.name} to ${target.program?.name ?? "shell"} in ${lines.length} messages`
+            : `Sent ${task.name} to ${target.program?.name ?? "shell"}`;
+        }
       } catch (e) {
         this.note = String(e?.message ?? e);
       }
