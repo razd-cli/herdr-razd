@@ -24,6 +24,18 @@ The layout entry (`layouts/space-lists.json`) adds the panel on the right and a
   the window is visible), or immediately on `⟳`.
 - The `Tasks N` / `File` chips at the top right switch the body: the task list,
   or the taskfile itself in a read-only editor (line numbers, YAML colors).
+- A **global** Razdfile at `~/.razd/Razdfile.yml` (or `.yaml`) is listed too: its
+  tasks come under a `Global` heading with the file's path, and a `global` chip
+  next to the project's file chips shows it in `File`. A task whose name the
+  project already has stays the project's. Each task runs its own file with
+  `-d` set to that file's folder, so a global task runs in `~/.razd`.
+  The file is watched like the project's; creating or removing it updates the
+  list within 3 s. On another machine the file comes from that machine's
+  `$HOME`.
+- Click the `Global` heading (or **Razd tasks: show or hide global tasks** in the
+  palette) to fold the global tasks away: the heading stays with its count, the
+  `global` file chip goes with them. The choice is `shared("razd-tasks.global")`,
+  so every copy of the panel agrees, and it survives a restart.
 - A task with more than one step (its `deps` plus its `cmds`) gets a chevron: it
   opens into one 18 px line per step, `dep` marked in the theme's blue. Closed,
   the row reads `N steps · <first step>`.

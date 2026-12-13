@@ -2,9 +2,11 @@
 // run in a shell pane of the active space.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, terminals, focused, exec, hc, readTextFile, theme, checking, run, props, window, shared, setShared, settings, layout, nextCommand, openOverlay, closeOverlay } from "herdr";
+import { spaces, panes, terminals, focused, exec, hc, readTextFile, home, theme, checking, run, props, window, shared, setShared, settings, layout, nextCommand, openOverlay, closeOverlay } from "herdr";
 
 const FILES = ["Razdfile.yml", "Razdfile.yaml", "Taskfile.yml", "Taskfile.yaml"];
+// Tasks that belong to no project: the person's own file in ~.
+const GLOBAL = [".razd/Razdfile.yml", ".razd/Razdfile.yaml"];
 const DEPTH = 5;
 const FILE_RE = /(Razdfile|Taskfile)\.ya?ml$/;
 
@@ -35,6 +37,27 @@ async function findProject(dir, on) {
     dir = up;
   }
   return [];
+}
+
+// The home folder on the space's machine (the local one needs no round trip).
+async function homeOf(on) {
+  if (!on) return home();
+  const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on }).catch(() => null);
+  return r?.code === 0 ? r.stdout.trim() : home();
+}
+
+// The global Razdfile in the home folder, if there is one. razd wants -d to be the
+// file's folder, so the file is run from ~/.razd rather than from the pane.
+async function globalProject(on) {
+  const base = await homeOf(on);
+  for (const rel of GLOBAL) {
+    const file = `${base}/${rel}`;
+    if (await readTextFile(file, { on }).catch(() => null)) {
+      const dir = `${base}/${rel.slice(0, rel.lastIndexOf("/"))}`;
+      return { ...fileOf(dir, rel.slice(rel.lastIndexOf("/") + 1)), id: "global" };
+    }
+  }
+  return null;
 }
 
 // `task --list --json` has no commands, so each task's own commands come from its summary.
@@ -81,6 +104,8 @@ const QUEUE = "razd-tasks.queue";
 const ready = (status) => status === "idle" || status === "done";
 const COOLS = "razd-tasks.cooldown";
 const HISTORY = "razd-tasks.history";
+// Whether the global file's tasks show (shared, so the bar and the panel agree).
+const GLOBAL_ON = "razd-tasks.global";
 const HISTORY_MAX = 60;
 // Shared state comes back as copies, so a queue item is tracked by its id.
 const timeAgo = (ms) => {
@@ -167,6 +192,9 @@ export default class RazdTasks extends View {
     this.on = null;
     this.project = null;
     this.tasks = [];
+    this.global = null;
+    this.globalTasks = [];
+    this.filePick = null;
     this.error = null;
     this.note = null;
     this.target = null;
@@ -186,7 +214,7 @@ export default class RazdTasks extends View {
     cx.timer.every(2000, (cx) => this.drain(cx));
     this.sync(cx);
     this.drain(cx);
-    // `razd-tasks.toggle` / `.history` from mod.json's palette entries or keys.json: one
+    // `razd-tasks.toggle` / `.history` / `.global` from the palette or keys.json: one
     // copy answers — the layout's always-shown bar when it has one, otherwise the panel.
     if (checking() || this.isDialog || this.isBar !== hasBar(layout())) return;
     cx.spawn(async () => {
@@ -194,6 +222,7 @@ export default class RazdTasks extends View {
         const c = await nextCommand();
         if (c === "toggle") togglePanel();
         if (c === "history") openHistory();
+        if (c === "global") { this.toggleGlobal(cx); cx.notify(); }
       }
     });
   }
@@ -206,6 +235,9 @@ export default class RazdTasks extends View {
     this.on = on;
     this.project = null;
     this.tasks = [];
+    this.global = null;
+    this.globalTasks = [];
+    this.filePick = null;
     this.error = null;
     this.note = null;
     this.watched = null;
@@ -220,30 +252,36 @@ export default class RazdTasks extends View {
     });
   }
 
+  // Two sources of tasks: the project's taskfile and the global one in ~/.razd.
+  // They are listed together; File shows whichever chip is picked.
   async load(cx) {
     const dir = this.dir;
     const on = this.on;
     try {
       const found = await findProject(dir, on);
+      const global = await globalProject(on);
       if (this.dir !== dir) return;
-      this.stamp = await this.fileStamp(found[0]?.dir ?? dir, on);
-      if (!found.length) {
-        this.project = null;
-        this.tasks = [];
-        this.error = null;
-        this.setCode(undefined);
-        this.follow(cx, { dir });
-        return;
-      }
-      const p = found.find((f) => f.file === this.pick) ?? found[0];
-      const tasks = await listTasks(p, on);
-      const text = await readTextFile(p.file, { on }).catch(() => null);
-      if (this.dir !== dir) return;
-      this.project = { ...p, found };
-      this.tasks = tasks;
-      this.setCode(text);
+      this.stamp = await this.fileStamp([...found, ...(global ? [global] : [])].map((f) => f.file), on);
+      this.project = found.length ? { ...(found.find((f) => f.file === this.pick) ?? found[0]), found } : null;
+      this.global = global;
       this.error = null;
-      this.follow(cx, p);
+      const own = this.project ? await listTasks(this.project, on).catch((e) => { this.error = String(e?.message ?? e); return []; }) : [];
+      const extra = global ? await listTasks(global, on).catch((e) => { this.error = String(e?.message ?? e); return []; }) : [];
+      if (this.dir !== dir) return;
+      // A global task with the same name as the project's stays the project's.
+      const seen = new Set(own.map((t) => t.name));
+      for (const t of own) t.src = this.project;
+      this.tasks = own;
+      this.globalTasks = extra.filter((t) => !seen.has(t.name));
+      for (const t of this.globalTasks) t.src = global;
+      // File shows the picked chip's file; without a pick, the project's (else global).
+      const files = [...(this.project?.found ?? []), ...(global && this.showGlobal ? [global] : [])];
+      const shown = files.find((f) => f.id === this.filePick)
+        ?? files.find((f) => f.file === this.filePick)
+        ?? this.project
+        ?? global;
+      this.setCode(shown ? await readTextFile(shown.file, { on }).catch(() => null) : undefined);
+      this.follow(cx, [...found, ...(global ? [global] : [])].map((f) => f.file));
     } catch (e) {
       if (this.dir === dir) this.error = String(e?.message ?? e);
     }
@@ -286,6 +324,16 @@ export default class RazdTasks extends View {
   history() {
     const h = shared(HISTORY);
     return Array.isArray(h) ? h : [];
+  }
+
+  // The global file shows until someone hides it with the Global heading's chevron.
+  get showGlobal() {
+    return shared(GLOBAL_ON) !== false;
+  }
+
+  toggleGlobal(cx) {
+    setShared(GLOBAL_ON, !this.showGlobal);
+    cx.notify();
   }
 
   // Newest first, capped: what was run and where, in the tab it ran in (the queue
@@ -361,26 +409,30 @@ export default class RazdTasks extends View {
     cx.notify();
   }
 
-  // size:mtime of the four candidate files in one go; a save changes it.
-  async fileStamp(dir, on) {
+  // size:mtime of the files we read, in one go; a save changes it. Also covers the
+  // global file's folder, so creating ~/.razd/Razdfile.yml is noticed.
+  async fileStamp(files, on) {
+    const base = await homeOf(on);
+    const paths = [...new Set([...files, ...GLOBAL.map((rel) => `${base}/${rel}`)])];
     const script = 'for f in "$@"; do stat -c "%s:%Y" "$f" 2>/dev/null || echo -; done';
-    const r = await exec("sh", ["-c", script, "stamp", ...FILES.map((name) => `${dir}/${name}`)], { cwd: dir, on }).catch(() => null);
+    const r = await exec("sh", ["-c", script, "stamp", ...paths], { cwd: on ? undefined : base, on }).catch(() => null);
     return r?.code === 0 ? r.stdout.trim() : "";
   }
 
   // Re-list when a taskfile changes. One stat per 3 s while the window is visible; a
   // generation counter makes a reload's own follow take over from the old loop.
-  follow(cx, p) {
-    if (this.watched === p.dir && !this.reloading) return;
+  follow(cx, files) {
+    const key = files.join("|");
+    if (this.watched === key && !this.reloading) return;
     this.reloading = false;
-    this.watched = p.dir;
+    this.watched = key;
     const gen = ++this.watchGen;
     cx.spawn(async (cx) => {
       for (;;) {
         await cx.sleep(3000);
         if (gen !== this.watchGen) return;
         if (window()?.visible === false) continue;
-        if ((await this.fileStamp(p.dir, this.on)) === this.stamp) continue;
+        if ((await this.fileStamp(files, this.on)) === this.stamp) continue;
         if (gen !== this.watchGen) return;
         await this.reload(cx);
         return;
@@ -447,7 +499,7 @@ export default class RazdTasks extends View {
     if (seen.has(task.name)) return [];
     seen.add(task.name);
     const before = (task.deps ?? []).flatMap((name) => {
-      const dep = this.tasks.find((t) => t.name === name);
+      const dep = [...this.tasks, ...this.globalTasks].find((t) => t.name === name);
       return dep ? this.withDeps(dep, seen) : [];
     });
     return [...before, ...(task.cmds.length ? task.cmds : [task.name])];
@@ -461,7 +513,8 @@ export default class RazdTasks extends View {
 
   // What an agent gets: "chat" the task's commands as messages, "cmd" a shell escape,
   // else the messages for an echo task and a shell escape otherwise.
-  agentLine(p, task, mode) {
+  agentLine(task, mode) {
+    const p = task.src;
     if (mode === "cmd") return `!${commandLine(p, task.name)}`;
     if (mode === "chat" || this.echoOnly(task)) return this.agentLines(task).join("\n");
     return `!${commandLine(p, task.name)}`;
@@ -469,9 +522,11 @@ export default class RazdTasks extends View {
 
   // mode: "right" | "down" opens a new shell pane there and runs the task in it;
   // otherwise it types into the chosen pane (mode picks message, command or both).
-  launch(p, task, mode, cx) {
+  launch(task, mode, cx) {
+    // A global task runs its own file, not the project's: each keeps its folder.
+    const p = task.src;
     this.note = null;
-    if (mode === "right" || mode === "down") return this.openPane(p, task, mode, cx);
+    if (mode === "right" || mode === "down") return this.openPane(task, mode, cx);
     const target = this.targetPane(location());
     if (!target) {
       this.note = "No pane in this space";
@@ -484,7 +539,7 @@ export default class RazdTasks extends View {
       ? [commandLine(p, task.name)]
       : mode === "chat" || (mode === "auto" && this.echoOnly(task))
         ? this.agentLines(task)
-        : [this.agentLine(p, task, mode)];
+        : [this.agentLine(task, mode)];
     this.focusPane(target);
     cx.spawn(async (cx) => {
       try {
@@ -510,7 +565,8 @@ export default class RazdTasks extends View {
   }
 
   // A fresh shell pane beside the focused one, running the task; it closes with its program.
-  openPane(p, task, direction, cx) {
+  openPane(task, direction, cx) {
+    const p = task.src;
     const ctx = location();
     if (!ctx.f?.pane) {
       this.note = "No pane to split";
@@ -623,7 +679,7 @@ export default class RazdTasks extends View {
               .cursor_pointer()
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
               .tooltip(`Run ${defaultTask.name} in ${target?.program?.name ?? "this space"}`)
-              .on_click((_e, cx) => this.launch(p, defaultTask, "down", cx))
+              .on_click((_e, cx) => this.launch(defaultTask, "down", cx))
               .child(this.programIcon(target?.program, 13))
               .child(`Run ${defaultTask.name}`)
           : div().px(6).text_size(11).text_color(t.dim).child(p ? "No default task" : "No Razdfile here"),
@@ -689,7 +745,7 @@ export default class RazdTasks extends View {
             if (target) this.enqueue(target.terminal, this.paneLabel(target), text(), kind, task.name, cx);
             return;
           }
-          this.launch(p, task, mode, cx);
+          this.launch(task, mode, cx);
         })
         .child(svg(icon).size(13));
 
@@ -738,8 +794,8 @@ export default class RazdTasks extends View {
             this.hovered = hovered ? task.name : null;
             cx.notify();
           })
-          .on_click((_e, cx) => this.launch(p, task, "pane", cx))
-          .tooltip(!target ? "" : this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, "auto"))
+          .on_click((_e, cx) => this.launch(task, "pane", cx))
+          .tooltip(!target ? "" : this.isShell(target) ? commandLine(task.src, task.name) : this.agentLine(task, "auto"))
           .when(many, (el) =>
             el.child(
               div()
@@ -769,7 +825,7 @@ export default class RazdTasks extends View {
           )
         .child(modeIcon(task, "down", "mods/pane/split-down.svg", "Run in a new pane below"))
         .child(modeIcon(task, "right", "mods/pane/split-right.svg", "Run in a new pane to the right"))
-        .child(modeIcon(task, "queue", "mods/razd-tasks/queue.svg", "Queue the command: runs when the pane is free", () => (this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, "cmd")), "cmd"))
+        .child(modeIcon(task, "queue", "mods/razd-tasks/queue.svg", "Queue the command: runs when the pane is free", () => (this.isShell(target) ? commandLine(task.src, task.name) : this.agentLine(task, "cmd")), "cmd"))
         .child(modeIcon(task, "cmd", "mods/razd-tasks/play.svg", this.isShell(target) ? "Run the command now" : "Send the command now"))
         // Messages sit at the right edge, the plain one outermost, so they read first from there.
         .when(!this.isShell(target), (el) =>
@@ -785,23 +841,36 @@ export default class RazdTasks extends View {
 
     const hint = (text) => div().p(2).text_size(11).text_color(t.dim).child(text);
 
+    // Files the File tab can show: the project's pair, and the global one.
+    const files = [
+      ...(p?.found ?? []).map((f) => ({ id: f.file, label: f.name, file: f.file })),
+      ...(this.global && this.showGlobal ? [{ id: "global", label: "global", file: this.global.file }] : []),
+    ];
+    // The project's own file stays the default; "global" only after a click (or when
+    // there is no project file at all).
+    const filePick = files.some((f) => f.id === this.filePick) ? this.filePick : files[0]?.id ?? null;
+    const fileShown = files.find((f) => f.id === filePick) ?? null;
+
     return v_flex().id("razd-tasks").size_full().min_h(0).bg(t.surface).p(10).gap(6).text_size(12.5).children([
       h_flex().gap(6).items_center().h(22).children([
-        ...(p?.found?.length > 1
-          ? p.found.map((f) =>
+        ...(files.length > 1
+          ? files.map((f) =>
               div()
                 .id(`file-${f.file}`)
                 .px(5)
                 .rounded(5)
                 .cursor_pointer()
-                .bg(f.file === p.file ? t.selected : t.raised)
-                .text_color(f.file === p.file ? t.foreground : t.muted)
+                .bg(filePick === f.id ? t.selected : t.raised)
+                .text_color(filePick === f.id ? t.foreground : t.muted)
                 .hover((s) => s.bg(t.hover))
+                .tooltip(f.file)
                 .on_click((_e, cx) => {
-                  this.pick = f.file;
+                  // A project chip also changes which task list we read.
+                  this.filePick = f.id;
+                  if (f.id !== "global") this.pick = f.file;
                   cx.spawn((cx) => this.reload(cx));
                 })
-                .child(f.name),
+                .child(f.label),
             )
           : [
               div().font_semibold().text_color(t.foreground).child(p?.tool ?? "razd"),
@@ -840,7 +909,7 @@ export default class RazdTasks extends View {
             .overflow_hidden()
             .text_size(12)
             .when(Boolean(this.code), (el) => el.child(Editor.new(this.code).flex_1().min_h(0).font_family(settings()?.font_family).text_size(settings()?.font_size)))
-            .when(!this.code, (el) => el.child(hint(this.fileError ?? (p ? "Loading the taskfile…" : "No Razdfile.yml or Taskfile.yml here"))))
+            .when(!this.code, (el) => el.child(hint(this.fileError ?? (fileShown ? "Loading the taskfile…" : "No Razdfile.yml or Taskfile.yml here"))))
         : div()
             .flex_1()
             .min_h(0)
@@ -848,9 +917,32 @@ export default class RazdTasks extends View {
             .gap(1)
             .flex_col()
             .when(this.error, (el) => el.child(hint(this.error)))
-            .when(!p && !this.error, (el) => el.child(hint(this.dir ? "No Razdfile.yml or Taskfile.yml here" : "Open a space to see its tasks")))
+            .when(!p && !this.error && !this.global, (el) => el.child(hint(this.dir ? "No Razdfile.yml or Taskfile.yml here" : "Open a space to see its tasks")))
             .when(p && !this.tasks.length && !this.error, (el) => el.child(hint("No tasks")))
-            .children(p ? this.tasks.map(row) : []),
+            .children(this.tasks.map(row))
+            // The global file's tasks, under their own heading, minus name clashes.
+            // The heading stays when hidden, so its chevron can bring them back.
+            .when(Boolean(this.global), (el) =>
+              el
+                .child(
+                  h_flex()
+                    .id("razd-global-head")
+                    .h(18)
+                    .mt(6)
+                    .gap(5)
+                    .items_center()
+                    .rounded(4)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(t.hover))
+                    .tooltip(this.showGlobal ? "Hide the global tasks" : "Show the global tasks")
+                    .on_click((_e, cx) => this.toggleGlobal(cx))
+                    .child(svg(`mods/razd-tasks/chevron-${this.showGlobal ? "down" : "right"}.svg`).size(9).text_color(t.dim))
+                    .child(div().flex_none().text_size(11).font_medium().text_color(this.showGlobal ? t.muted : t.dim).child("Global"))
+                    .child(div().flex_none().text_size(10).text_color(t.dim).child(`${this.globalTasks.length}`))
+                    .child(div().flex_1().min_w(0).truncate().text_size(10).text_color(t.dim).child(this.global.file)),
+                )
+                .children(this.showGlobal ? this.globalTasks.map(row) : []),
+            ),
       this.renderQueue(t),
       this.renderHistory(t),
       this.note ? hint(this.note) : null,
@@ -994,8 +1086,8 @@ export default class RazdTasks extends View {
             .tooltip(`${entry.what}\n${new Date(entry.at).toLocaleTimeString()} → ${entry.where}`)
             .on_click((_e, cx) => {
               if (!p) return;
-              const task = this.tasks.find((x) => x.name === entry.task);
-              if (task) this.launch(p, task, this.isShell(this.targetPane(location())) ? "cmd" : "auto", cx);
+              const task = [...this.tasks, ...this.globalTasks].find((x) => x.name === entry.task);
+              if (task) this.launch(task, this.isShell(this.targetPane(location())) ? "cmd" : "auto", cx);
             })
             .child(div().flex_none().text_size(11).text_color(t.dim).child(timeAgo(entry.at)))
             .child(div().flex_none().max_w(110).truncate().text_size(11).text_color(t.foreground).child(entry.task))

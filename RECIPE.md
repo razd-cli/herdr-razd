@@ -59,6 +59,13 @@ the theme, scrolled inside the panel.
   `Taskfile.yaml` walking up five folders from the focused pane; chips switch
   when a folder has both. Re-reads on `⟳`, or when a file's size/mtime changes
   (every 3 s while the window is visible) — both the list and `File`.
+- Also reads `~/.razd/Razdfile.yml` (or `.yaml`) on that machine: its tasks are
+  listed under a `Global` heading, a `global` chip opens it in `File`, and a name
+  the project already uses stays the project's. razd needs `-d` to be the
+  file's folder, so a global task runs with `-d ~/.razd`. Clicking the `Global`
+  heading (or the palette's **Razd tasks: show or hide global tasks**) folds
+  those tasks away; the state is `shared("razd-tasks.global")` (`false`=hidden),
+  default shown.
 - `razd list --json` (Razdfile) or `task --list-all --json` (Taskfile; a task
   with no description gets one `task --summary` for its commands).
 - `Run in` picks the target; clicking a row runs the task there. Shell: one

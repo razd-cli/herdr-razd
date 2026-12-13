@@ -12,6 +12,11 @@
       "title": "Razd tasks: run history",
       "command": "razd-tasks.history",
       "words": "razd history runs log"
+    },
+    {
+      "title": "Razd tasks: show or hide global tasks",
+      "command": "razd-tasks.global",
+      "words": "global razd home"
     }
   ]
 }
