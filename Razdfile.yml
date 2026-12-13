@@ -1,0 +1,6 @@
+version: "1"
+tasks:
+  default:
+    cmd: echo "razd project initialized"
+  hello:
+    cmd: echo hi
