@@ -4,8 +4,11 @@ tasks:
     cmd: echo "razd project initialized"
   hello:
     cmd: echo hi
+    
+  
   hi:
     desc: Greets in a few steps
+    deps: [hello]
     cmds:
       - echo "razd says hi"
       - sleep 2
