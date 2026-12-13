@@ -4,3 +4,9 @@ tasks:
     cmd: echo "razd project initialized"
   hello:
     cmd: echo hi
+  hi:
+    desc: Greets in a few steps
+    cmds:
+      - echo "razd says hi"
+      - echo "second command"
+      - echo "third command"

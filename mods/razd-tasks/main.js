@@ -201,9 +201,14 @@ export default class RazdTasks extends View {
     setShared(HISTORY, [{ id: randomId(), at: Date.now(), task: task.name, where, what }, ...this.history()].slice(0, HISTORY_MAX));
   }
 
-  enqueue(terminal, name, text, kind, task, cx) {
-    setShared(QUEUE, [...this.queue(), { id: randomId(), terminal, name, text, kind, task }]);
-    this.note = `Queued for ${name}`;
+  // One queue entry per line, so a task with several commands runs them one at a time.
+  enqueue(terminal, name, lines, kind, task, cx) {
+    const list = Array.isArray(lines) ? lines : [lines];
+    setShared(QUEUE, [
+      ...this.queue(),
+      ...list.map((text) => ({ id: randomId(), terminal, name, text, kind, task })),
+    ]);
+    this.note = list.length > 1 ? `Queued ${list.length} steps for ${name}` : `Queued for ${name}`;
     cx.notify();
   }
 
@@ -326,6 +331,15 @@ export default class RazdTasks extends View {
   echoText(task) {
     const echo = task.cmds.length === 1 && /^\s*echo\s+(?:(?:-e|-n)\s+)?(.*)$/.exec(task.cmds[0]);
     return echo ? echo[1].replace(/^(["'])(.*)\1$/, "$2") : null;
+  }
+
+  // A task's commands as messages: one per command, with echo reduced to its text.
+  agentLines(task) {
+    const steps = task.cmds.length ? task.cmds : [task.name];
+    return steps.map((cmd) => {
+      const echo = /^\s*echo\s+(?:(?:-e|-n)\s+)?(.*)$/.exec(cmd);
+      return echo ? echo[1].replace(/^(["'])(.*)\1$/, "$2") : cmd;
+    });
   }
 
   // What an agent gets: "chat" a plain message, "cmd" a shell escape, else the echo
@@ -563,7 +577,7 @@ export default class RazdTasks extends View {
         .tooltip(!target ? "" : this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, "auto"))
         .child(runIcon())
         .child(div().flex_none().font_semibold().text_color(t.foreground).child(task.name))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(task.desc || task.cmds.join(" && ")))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(task.cmds.join(" && ") || task.desc))
         .child(modeIcon(task, "down", "mods/pane/split-down.svg", "Run in a new pane below"))
         .child(modeIcon(task, "right", "mods/pane/split-right.svg", "Run in a new pane to the right"))
         .child(modeIcon(task, "queue", "mods/razd-tasks/queue.svg", "Queue the command: runs when the pane is free", () => (this.isShell(target) ? commandLine(p, task.name) : this.agentLine(p, task, "cmd")), "cmd"))
@@ -572,7 +586,7 @@ export default class RazdTasks extends View {
         .when(!this.isShell(target), (el) =>
           el
             .child(
-              modeIcon(task, "queue-chat", "mods/razd-tasks/queue-chat.svg", "Queue the message: sent when the agent is free", () => this.agentLine(p, task, "chat"), "chat"),
+              modeIcon(task, "queue-chat", "mods/razd-tasks/queue-chat.svg", "Queue the message: sent when the agent is free", () => this.agentLines(task), "chat"),
             )
             .child(modeIcon(task, "chat", "mods/razd-tasks/chat.svg", "Send the message now")),
         );

@@ -32,7 +32,7 @@ Each row has icons on the right:
 | split down / split right | opens a new pane that way and runs the task there |
 | ⏱ command, later | queues the command line; runs once the pane is free |
 | ▶ command | runs the command line now: in the shell, or `!razd … hello` to the agent |
-| 💬⏱ message, later (agents only) | queues that message; sent once the agent is idle or done |
+| 💬⏱ message, later (agents only) | queues one message per command (`cmds:` runs them in order); each is sent once the agent is free |
 | 💬 message (agents only) | sends the task to the agent now as a message: `echo hi` → `hi`, anything else as its text |
 
 Icons run left to right in that order; the messages are last, so from the right
@@ -43,6 +43,9 @@ with the status dot of an agent. Clicking the row itself runs the task in
 whichever way suits the target.
 
 ## Message queue
+
+A task with several `cmds` is queued as one entry per command, so an agent gets
+them one at a time instead of a single joined line.
 
 Waiting work lives in `shared("razd-tasks.queue")`, one entry per item
 (`{terminal, name, text, kind}`; `kind` is `chat` or `cmd`). A 2 s timer sends the
