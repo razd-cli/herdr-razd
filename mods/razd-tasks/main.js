@@ -4,6 +4,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, terminals, focused, exec, hc, readTextFile, writeTextFile, home, theme, checking, run, props, window, shared, setShared, settings, layout, nextCommand, openOverlay, closeOverlay } from "herdr";
 import { EXTRA, parseExtra, extraText, rowError } from "./extra.js";
+import { pauseStep } from "./pause.js";
 
 const FILES = ["Razdfile.yml", "Razdfile.yaml", "Taskfile.yml", "Taskfile.yaml"];
 // Tasks that belong to no project: the person's own file in ~.
@@ -142,6 +143,8 @@ async function listTasks(p, on) {
 
 // Work waiting for a busy terminal: {terminal, name, text, kind} with kind "cmd" or "chat".
 const QUEUE = "razd-tasks.queue";
+// Agents the person stopped: {terminal: at}. Their queue waits for Start.
+const PAUSE = "razd-tasks.paused";
 const ready = (status) => status === "idle" || status === "done";
 const COOLS = "razd-tasks.cooldown";
 const HISTORY = "razd-tasks.history";
@@ -403,6 +406,12 @@ export default class RazdTasks extends View {
   queue() {
     const q = shared(QUEUE);
     return Array.isArray(q) ? q : [];
+  }
+
+  // Terminals whose queue is on hold because the person stopped the agent.
+  stopped() {
+    const p = shared(PAUSE);
+    return p && typeof p === "object" ? p : {};
   }
 
   history() {
@@ -675,14 +684,59 @@ export default class RazdTasks extends View {
     cx.notify();
   }
 
+  // Let the held queue go: the person says the agent may be started again.
+  resume(terminal, cx) {
+    const paused = { ...this.stopped() };
+    delete paused[terminal];
+    setShared(PAUSE, paused);
+    this.note = "Queue started";
+    this.drain(cx);
+    cx.notify();
+  }
+
+  // A turn cut by the person reads as `working` → `idle`, so that queue is held:
+  // typing into a stopped agent would start it again. Only the terminals that hold
+  // queue items are read, and through `hc`: the app turns a `done` into `idle` once
+  // someone looks at the pane, which would make every finished turn a stop.
+  // shortcut: a stop made before the panel saw the agent working reads as plain
+  // idle; upgrading needs the core to report a stop, not a status change.
+  async watchStopped(cx, queue) {
+    const seen = this.seen ?? (this.seen = new Map());
+    const paused = this.stopped();
+    // Only terminals that still have a pane holding queue items are watched.
+    const live = new Set(panes().filter((p) => p.terminal).map((p) => p.terminal));
+    const waiting = new Set(queue.map((item) => item.terminal).filter((t) => live.has(t)));
+    const agents = await Promise.all(
+      [...waiting].map(async (terminal) => {
+        const r = await hc(["get", terminal, "--json"]).catch(() => null);
+        if (!r || r.code !== 0) return null;
+        try {
+          const s = JSON.parse(r.stdout).status;
+          return s ? { terminal, app: s.app, status: s.state } : { terminal, app: null, status: null };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    const next = pauseStep(seen, paused, agents.filter(Boolean), waiting);
+    if (next !== paused) {
+      setShared(PAUSE, next);
+      cx.notify();
+    }
+    return next;
+  }
+
   // Send what waits for a free terminal: an agent that is idle or done, or a shell
   // whose foreground process is the shell itself. One item per terminal per tick.
   drain(cx) {
     const q = this.queue();
-    if (!q.length || this.draining) return;
+    if (this.draining) return;
     this.draining = true;
     cx.spawn(async (cx) => {
       try {
+        // Runs before the queue is checked: an empty queue drops every hold.
+        const paused = await this.watchStopped(cx, q);
+        if (!q.length) return;
         const live = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
         // Copies of the panel share one queue, so an item leaves it before it is sent.
         const taken = new Set();
@@ -690,6 +744,8 @@ export default class RazdTasks extends View {
         for (const item of q) {
           const pane = live.get(item.terminal);
           if (!pane || taken.has(item.terminal)) continue; // gone, or handled in this pass
+          // The agent was stopped by hand: nothing goes in until Start is pressed.
+          if (paused[item.terminal]) continue;
           // A send takes a moment to make a terminal busy: don't send the next one early.
           if ((cools[item.terminal] ?? 0) > Date.now()) continue;
           if (!(pane.app ? ready(pane.status) : await shellFree(item.terminal))) continue;
@@ -1726,6 +1782,7 @@ export default class RazdTasks extends View {
   renderQueue(t) {
     const queue = this.queue();
     if (!queue.length) return null;
+    const paused = this.stopped();
     const live = new Map(panes().filter((p) => p.terminal).map((p) => [p.terminal, p]));
     const tab = this.shownTab();
     const shown = queue.map((item, i) => ({ item, i })).filter(({ item }) => live.get(item.terminal)?.tab === tab);
@@ -1758,7 +1815,9 @@ export default class RazdTasks extends View {
                 .h(16)
                 .gap(5)
                 .items_center()
-                .when(pane?.status, (el) => el.child(div().flex_none().size(6).rounded(3).bg(t[pane.status])))
+                .when(paused[terminal] ?? pane?.status, (el) =>
+                  el.child(div().flex_none().size(6).rounded(3).bg(paused[terminal] ? t.blocked : t[pane?.status])),
+                )
                 .child(
                   div()
                     .flex_none()
@@ -1766,8 +1825,35 @@ export default class RazdTasks extends View {
                     .text_color(t.foreground)
                     .child(`${order.get(terminal) ?? ""}${order.has(terminal) ? ": " : ""}${this.paneLabel(pane) || list[0].item.name}`),
                 )
-                .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(pane ? (pane.status ?? "shell") : "pane gone"))
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .truncate()
+                    .text_size(11)
+                    .text_color(t.dim)
+                    .child(paused[terminal] ? "stopped" : pane ? (pane.status ?? "shell") : "pane gone"),
+                )
                 .child(div().flex_none().text_size(11).text_color(t.dim).child(`${list.length}`))
+                .when(paused[terminal], (el) =>
+                  el.child(
+                    h_flex()
+                      .id(`queue-start-${terminal}`)
+                      .h(16)
+                      .px(7)
+                      .flex_none()
+                      .rounded(4)
+                      .items_center()
+                      .bg(t.solid)
+                      .text_color(t.solid_foreground)
+                      .cursor_pointer()
+                      .hover((s) => s.bg(t.accent).text_color(t.accent_foreground))
+                      .tooltip("Start the queue: the agent gets the waiting messages")
+                      .on_click((_e, cx) => this.resume(terminal, cx))
+                      .child(svg("mods/razd-tasks/play.svg").size(10).flex_none())
+                      .child(div().ml(4).text_size(10).child("Start queue")),
+                  ),
+                )
                 .child(
                   div()
                     .flex_none()
@@ -1782,6 +1868,16 @@ export default class RazdTasks extends View {
                     .on_click((_e, cx) => this.clearQueue(terminal, cx))
                     .child(div().text_size(11).text_color(t.dim).child("×")),
                 ),
+            )
+            .when(paused[terminal], (el) =>
+              el.child(
+                div()
+                  .flex_none()
+                  .pl(10)
+                  .text_size(10)
+                  .text_color(t.dim)
+                  .child("You stopped this agent's turn: the queue waits until Start."),
+              ),
             )
             .children(
               list.slice(0, 6).map(({ item, i }) =>

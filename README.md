@@ -162,6 +162,16 @@ working or blocked agent gets nothing typed: the lines wait in the queue, and
 the timer sends them once it is `idle` or `done`. A shell gets `--force`
 straight away, since there is nothing to wait for.
 
+An agent that goes `working` → `idle` was stopped by hand (`working` → `done` is
+a turn that ended by itself). Typing into a stopped agent starts it again, so
+that agent's queue is held: its block says you stopped the turn and gets a
+**Start queue** button, and nothing is sent until you press it or the agent
+works again. Holds live in `shared("razd-tasks.paused")` as `{terminal: at}`;
+a hold goes with its queue and with its pane. The statuses are read with
+`hc get <t> --json` for the terminals that hold queue items, not from `panes()`:
+the app turns a `done` into `idle` once someone looks at the pane, which would
+make every finished turn look like a stop.
+
 The panel lists only messages for the shown tab, one block per agent (status dot,
 name, count) with its messages under it; messages queued for other tabs are
 summed in `N more in other tabs` and still get delivered.

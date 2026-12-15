@@ -95,6 +95,15 @@ the theme, scrolled inside the panel.
   showed up as an error. A working or blocked agent gets nothing typed — the
   lines queue and the 2 s timer sends them once it is `idle` or `done`. A shell
   gets `--force` at once.
+- `working` → `idle` means the person stopped the agent (`working` → `done` is a
+  turn that ended by itself), so that agent's queue is held: the block gets a
+  **Start queue** button and a line saying you stopped the turn. `pause.js`
+  does the transition (`pauseStep(seen, paused, agents, waiting)`), the panel
+  keeps the statuses it saw, `resume` drops a hold, and a hold also goes away
+  once the agent works again. Holds live in `shared("razd-tasks.paused")`.
+  Statuses come from `hc get <t> --json` for the terminals holding queue items:
+  `panes()` reports `done` as `idle` once the pane is looked at, so it cannot
+  tell a finished turn from a stopped one.
 - History is per tab: `{id, at, task, where, what, tab}`, filed under the tab
   its pane is in, so a queue send to another tab stays there. `all` opens the
   same mod as a dialog, with every tab's runs.
